@@ -1,0 +1,28 @@
+# Build outputs & binaries (shipped via GitHub Releases, not Git history)
+/target/
+/.deps/
+/dist/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.msi
+*.zip
+
+# Logs, traces & local environment files
+*.jsonl
+*.log
+.env
+.env.local
+config.toml
+session.json
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+__pycache__/
+*.pyc
+.venv/

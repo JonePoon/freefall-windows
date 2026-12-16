@@ -1,0 +1,241 @@
+//! Safe Windows application, folder, and URL launcher for `computer.open`.
+
+use std::{env, path::PathBuf};
+
+use anyhow::{Result, bail, ensure};
+
+/// Dangerous URI schemes that must never be passed to `ShellExecuteW`.
+const BLOCKED_SCHEMES: &[&str] = &[
+    "file:",
+    "javascript:",
+    "vbscript:",
+    "jscript:",
+    "data:",
+    "ms-msdt:",
+    "search-ms:",
+    "shell:",
+    "ms-officecmd:",
+];
+
+/// High-risk script and installer extensions blocked from direct execution.
+const BLOCKED_EXTENSIONS: &[&str] = &[
+    "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "scr",
+    "msi", "msp", "pif", "com", "reg", "inf",
+];
+
+/// Resolve common Chinese and English Windows app and user-folder aliases into
+/// concrete executables, `ms-settings:` URIs, or `%USERPROFILE%\...` paths.
+pub fn resolve_alias(target: &str) -> String {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "记事本" | "notepad" => "notepad.exe".to_owned(),
+        "计算器" | "calc" | "calculator" => "calc.exe".to_owned(),
+        "画图" | "mspaint" | "paint" => "mspaint.exe".to_owned(),
+        "资源管理器" | "文件管理器" | "explorer" | "file explorer" => "explorer.exe".to_owned(),
+        "设置" | "系统设置" | "settings" | "windows settings" => "ms-settings:".to_owned(),
+        "任务管理器" | "taskmgr" | "task manager" => "taskmgr.exe".to_owned(),
+        "终端" | "terminal" | "wt" | "windows terminal" => "wt.exe".to_owned(),
+        "edge" | "微软浏览器" | "msedge" | "microsoft edge" => "msedge.exe".to_owned(),
+        "chrome" | "谷歌浏览器" | "google chrome" => "chrome.exe".to_owned(),
+        "vscode" | "vs code" | "code" => "code".to_owned(),
+        "桌面" | "desktop" => user_folder("Desktop"),
+        "文档" | "我的文档" | "documents" => user_folder("Documents"),
+        "下载" | "downloads" => user_folder("Downloads"),
+        "图片" | "pictures" => user_folder("Pictures"),
+        _ => trimmed.to_owned(),
+    }
+}
+
+fn user_folder(sub: &str) -> String {
+    let base = env::var_os("USERPROFILE")
+        .or_else(|| env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join(sub).to_string_lossy().into_owned()
+}
+
+/// Validate a `computer.open` target before launching it.
+///
+/// Rejects empty values, control characters, dangerous URI schemes (`file://`,
+/// `javascript:`, `ms-msdt:`, `search-ms:`, etc.), and direct execution of
+/// high-risk script/installer extensions (`.bat`, `.cmd`, `.ps1`, `.vbs`,
+/// `.js`, `.jse`, `.wsf`, `.hta`, `.scr`, `.msi`, etc.).
+pub fn validate_target(target: &str) -> Result<()> {
+    let trimmed = target.trim();
+    ensure!(!trimmed.is_empty(), "Empty open target");
+    ensure!(trimmed.len() <= 2048, "Open target is too long");
+    ensure!(
+        !target.chars().any(char::is_control),
+        "Open target contains control characters"
+    );
+
+    let lower = trimmed.to_ascii_lowercase();
+    for scheme in BLOCKED_SCHEMES {
+        ensure!(
+            !lower.starts_with(scheme),
+            "Blocked dangerous protocol in open target: {scheme}"
+        );
+    }
+
+    // Allow normal web URLs (`http://` / `https://`) without rejecting URL paths ending in `.js`.
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Ok(());
+    }
+
+    // Check both the full target and its leading whitespace-delimited token so
+    // `"script.bat arg"` or trailing quotes/dots cannot bypass extension filtering.
+    let candidates = [
+        trimmed,
+        trimmed.split_whitespace().next().unwrap_or(trimmed),
+    ];
+    for candidate in candidates {
+        let stripped = candidate.trim_matches(|c| c == '"' || c == '\'' || c == '.');
+        if let Some(ext) = extract_extension(stripped)
+            && BLOCKED_EXTENSIONS.contains(&ext.as_str())
+        {
+            bail!("Blocked high-risk executable/script extension: .{ext}");
+        }
+    }
+
+    Ok(())
+}
+
+fn extract_extension(path: &str) -> Option<String> {
+    let file_name = path.rsplit(['\\', '/']).next()?;
+    let (_, ext) = file_name.rsplit_once('.')?;
+    let clean = ext.trim_end_matches('.');
+    (!clean.is_empty()).then(|| clean.to_ascii_lowercase())
+}
+
+/// Resolve aliases, validate safety, and open the target via Win32 `ShellExecuteW`.
+///
+/// Returns the resolved target string on success.
+pub fn open_target(target: &str) -> Result<String> {
+    validate_target(target)?;
+    let resolved = resolve_alias(target);
+    validate_target(&resolved)?;
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::{
+            Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+            core::{PCWSTR, w},
+        };
+
+        let wide: Vec<u16> = std::ffi::OsStr::new(&resolved)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        // SAFETY: `wide` is NUL-terminated and outlives the ShellExecuteW call.
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                PCWSTR(wide.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        let code = result.0 as isize;
+        ensure!(
+            code > 32,
+            "Windows ShellExecuteW failed to open '{resolved}' (code {code})"
+        );
+        Ok(resolved)
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = resolved;
+        bail!("computer.open is only supported on Windows")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_chinese_and_english_app_and_folder_aliases() {
+        assert_eq!(resolve_alias("记事本"), "notepad.exe");
+        assert_eq!(resolve_alias("  Notepad  "), "notepad.exe");
+        assert_eq!(resolve_alias("计算器"), "calc.exe");
+        assert_eq!(resolve_alias("calculator"), "calc.exe");
+        assert_eq!(resolve_alias("画图"), "mspaint.exe");
+        assert_eq!(resolve_alias("paint"), "mspaint.exe");
+        assert_eq!(resolve_alias("资源管理器"), "explorer.exe");
+        assert_eq!(resolve_alias("文件管理器"), "explorer.exe");
+        assert_eq!(resolve_alias("设置"), "ms-settings:");
+        assert_eq!(resolve_alias("系统设置"), "ms-settings:");
+        assert_eq!(resolve_alias("settings"), "ms-settings:");
+        assert_eq!(resolve_alias("任务管理器"), "taskmgr.exe");
+        assert_eq!(resolve_alias("终端"), "wt.exe");
+        assert_eq!(resolve_alias("微软浏览器"), "msedge.exe");
+        assert_eq!(resolve_alias("chrome"), "chrome.exe");
+        assert_eq!(resolve_alias("vscode"), "code");
+
+        assert!(resolve_alias("桌面").ends_with("Desktop"));
+        assert!(resolve_alias("documents").ends_with("Documents"));
+        assert!(resolve_alias("下载").ends_with("Downloads"));
+        assert!(resolve_alias("图片").ends_with("Pictures"));
+
+        assert_eq!(
+            resolve_alias("https://example.com"),
+            "https://example.com"
+        );
+    }
+
+    #[test]
+    fn validates_safe_targets_and_blocks_dangerous_protocols_and_scripts() {
+        for safe in [
+            "notepad.exe",
+            "ms-settings:",
+            "ms-settings:display",
+            "https://www.bing.com/search?q=rust",
+            "https://cdn.example.com/app.js",
+            r"C:\Users\demo\Documents",
+            "记事本",
+        ] {
+            assert!(
+                validate_target(safe).is_ok(),
+                "expected safe target '{safe}' to pass"
+            );
+        }
+
+        for blocked in [
+            "",
+            "   ",
+            "notepad.exe\nwhoami",
+            "notepad.exe\0",
+            "file:///C:/Windows/System32/cmd.exe",
+            "FILE://server/share/run.exe",
+            "javascript:alert(1)",
+            "ms-msdt:/id PCWDiagnostic",
+            "search-ms:query=test",
+            r"C:\temp\payload.bat",
+            r"C:\temp\payload.CMD",
+            "deploy.ps1",
+            "evil.vbs",
+            "dropper.js",
+            "dropper.jse",
+            "script.wsf",
+            "shell.hta",
+            "fake.scr",
+            "installer.msi",
+            "\"evil.bat\"",
+            "evil.ps1 -NoProfile",
+        ] {
+            assert!(
+                validate_target(blocked).is_err(),
+                "expected dangerous target '{blocked}' to be blocked"
+            );
+        }
+    }
+}

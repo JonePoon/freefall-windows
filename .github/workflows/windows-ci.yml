@@ -1,0 +1,42 @@
+name: Windows Build & Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+  NO_PROXY: 127.0.0.1,localhost
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting & Clippy
+        run: cargo clippy --bin freefall -- -D warnings
+
+      - name: Run unit tests
+        run: |
+          cargo test --lib
+          cargo test --bin freefall
+
+      - name: Build Windows Release binary
+        run: cargo build --release --bin freefall
+
+      - name: Smoke test Release binary
+        run: |
+          .\target\release\freefall.exe --version
+          .\target\release\freefall.exe --mode windows --probe
