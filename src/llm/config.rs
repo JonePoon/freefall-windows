@@ -347,9 +347,6 @@ impl LlmConfig {
         if is_loopback_url(&self.base_url) {
             return false;
         }
-        if find_preset(&self.preset).is_some_and(|p| !p.requires_key) {
-            return false;
-        }
         true
     }
 
@@ -429,6 +426,7 @@ impl LlmConfig {
             return "Skydive (WebRTC)".to_owned();
         }
         let vendor = find_preset(&self.preset)
+            .filter(|p| p.kind == self.provider)
             .map(|p| p.label)
             .unwrap_or_else(|| self.provider.label());
         let model = self.model.trim();
@@ -447,6 +445,44 @@ impl LlmConfig {
             self.base_url = preset.base_url.to_owned();
             self.model = preset.default_model.to_owned();
             self.api_key_env = preset.api_key_env.to_owned();
+        }
+    }
+
+    /// Switch the wire protocol while keeping `preset`, `base_url`, and `model` consistent.
+    /// Prevents stale `"skydive"` or incompatible preset defaults from blocking validation.
+    pub fn set_provider(&mut self, kind: LlmProviderKind) {
+        if kind == LlmProviderKind::Skydive {
+            self.apply_preset("skydive");
+            return;
+        }
+        let was_skydive = self.is_skydive() || self.preset.eq_ignore_ascii_case("skydive");
+        let preset_mismatch = find_preset(&self.preset).is_some_and(|p| p.kind != kind);
+        self.provider = kind;
+        if was_skydive || preset_mismatch || self.base_url.trim().is_empty() {
+            let default_preset = match kind {
+                LlmProviderKind::OpenAiCompatible => "openai",
+                LlmProviderKind::Anthropic => "anthropic",
+                LlmProviderKind::Gemini => "gemini",
+                LlmProviderKind::Skydive => "skydive",
+            };
+            if let Some(preset) = find_preset(default_preset) {
+                if was_skydive || self.base_url.trim().is_empty() {
+                    self.base_url = preset.base_url.to_owned();
+                    self.preset = preset.id.to_owned();
+                } else {
+                    self.preset = if kind == LlmProviderKind::OpenAiCompatible {
+                        "custom".to_owned()
+                    } else {
+                        preset.id.to_owned()
+                    };
+                }
+                if was_skydive || self.model.trim().is_empty() {
+                    self.model = preset.default_model.to_owned();
+                }
+                if was_skydive || self.api_key_env.trim().is_empty() {
+                    self.api_key_env = preset.api_key_env.to_owned();
+                }
+            }
         }
     }
 
@@ -559,20 +595,27 @@ impl SttConfig {
     }
 }
 
-/// Replace an explicit secret and common API token patterns (`Bearer ...`, `sk-...`, `AIza...`,
-/// `x-api-key: ...`, `key=...`) with `[REDACTED]`.
+/// Replace an explicit secret and common API token patterns (`Bearer ...`, `sk-...`, `nvapi-...`,
+/// `AIza...`, `gsk_...`, `xai-...`, `x-api-key: ...`, `key=...`) with `[REDACTED]`.
 pub fn redact_secret(text: &str, secret: Option<&str>) -> String {
     let mut out = text.to_owned();
     if let Some(raw_secret) = secret.map(str::trim).filter(|s| !s.is_empty()) {
         out = out.replace(raw_secret, "[REDACTED]");
     }
     out = redact_after_prefix_ci(&out, "bearer ");
+    out = redact_after_prefix_ci(&out, "basic ");
     out = redact_after_prefix_ci(&out, "x-api-key:");
     out = redact_after_prefix_ci(&out, "x-goog-api-key:");
     out = redact_query_param_ci(&out, "key=");
     out = redact_query_param_ci(&out, "api_key=");
     out = redact_token_prefix(&out, "sk-", 6);
+    out = redact_token_prefix(&out, "nvapi-", 8);
     out = redact_token_prefix(&out, "AIza", 8);
+    out = redact_token_prefix(&out, "gsk_", 8);
+    out = redact_token_prefix(&out, "xai-", 8);
+    out = redact_token_prefix(&out, "hf_", 8);
+    out = redact_token_prefix(&out, "ghp_", 8);
+    out = redact_token_prefix(&out, "github_pat_", 8);
     out
 }
 

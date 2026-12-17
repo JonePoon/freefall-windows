@@ -70,6 +70,48 @@ fn system_audio_supported(mode: Mode) -> bool {
     (cfg!(target_os = "linux") && mode == Mode::Linux) || (cfg!(windows) && mode == Mode::Windows)
 }
 
+#[cfg(windows)]
+fn read_clipboard_text() -> Option<String> {
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, OpenClipboard,
+    };
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+
+    const CF_UNICODETEXT: u32 = 13;
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let result = (|| {
+            let handle = GetClipboardData(CF_UNICODETEXT);
+            if handle.is_null() {
+                return None;
+            }
+            let ptr = GlobalLock(handle as _) as *const u16;
+            if ptr.is_null() {
+                return None;
+            }
+            // Cap read length at 64 KiB of UTF-16 units so malformed clipboard data cannot OOM.
+            const MAX_UNITS: usize = 65_536;
+            let mut len = 0usize;
+            while len < MAX_UNITS && *ptr.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            let text = String::from_utf16_lossy(slice);
+            let _ = GlobalUnlock(handle as _);
+            (!text.is_empty()).then_some(text)
+        })();
+        let _ = CloseClipboard();
+        result
+    }
+}
+
+#[cfg(not(windows))]
+fn read_clipboard_text() -> Option<String> {
+    None
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContextPreset {
     pub label: &'static str,
@@ -5448,10 +5490,7 @@ impl BarApp {
                 if button(ui, kind.label(), tint, Lead::None, true, ButtonSpec::CHIP).clicked()
                     && s.llm.provider != kind
                 {
-                    s.llm.provider = kind;
-                    if kind == LlmProviderKind::Skydive {
-                        s.llm.preset = "skydive".to_owned();
-                    }
+                    s.llm.set_provider(kind);
                     s.llm_test_state = LlmTestState::Idle;
                     *save_immediate = true;
                 }
@@ -5492,28 +5531,53 @@ impl BarApp {
             return;
         }
 
-        // 3. Base URL & Model
+        // 3. Base URL & Model (with explicit one-click Paste buttons alongside native Ctrl+V)
         ui.horizontal(|ui| {
             ui.label(RichText::new("Base URL").size(12.0).color(p.muted));
+            let paste_w = 50.0;
+            let field_w = (ui.available_width() - paste_w - 6.0).max(120.0);
             let resp = ui.add_sized(
-                Vec2::new(ui.available_width(), 24.0),
+                Vec2::new(field_w, 24.0),
                 TextEdit::singleline(&mut s.llm.base_url)
                     .font(FontId::monospace(12.0))
                     .hint_text(RichText::new("https://api.openai.com/v1").color(p.faint)),
             );
             if resp.changed() {
+                if let Some(preset) = crate::llm::config::find_preset(&s.llm.preset)
+                    && !preset.base_url.eq_ignore_ascii_case(s.llm.base_url.trim())
+                    && s.llm.provider == LlmProviderKind::OpenAiCompatible
+                {
+                    s.llm.preset = "custom".to_owned();
+                }
                 s.llm_test_state = LlmTestState::Idle;
                 *mark_debounced = true;
             }
             if resp.lost_focus() && s.dirty_since.is_some() {
                 *save_immediate = true;
             }
+            if button(ui, "粘贴", p.secondary_tint(), Lead::None, true, ButtonSpec::CHIP)
+                .on_hover_text("从系统剪贴板粘贴 Base URL（也支持 Ctrl+V）")
+                .clicked()
+                && let Some(text) = read_clipboard_text()
+            {
+                s.llm.base_url = text.trim().to_owned();
+                if let Some(preset) = crate::llm::config::find_preset(&s.llm.preset)
+                    && !preset.base_url.eq_ignore_ascii_case(s.llm.base_url.trim())
+                    && s.llm.provider == LlmProviderKind::OpenAiCompatible
+                {
+                    s.llm.preset = "custom".to_owned();
+                }
+                s.llm_test_state = LlmTestState::Idle;
+                *save_immediate = true;
+            }
         });
 
         ui.horizontal(|ui| {
             ui.label(RichText::new("Model 名称").size(12.0).color(p.muted));
+            let paste_w = 50.0;
+            let field_w = (ui.available_width() - paste_w - 6.0).max(120.0);
             let resp = ui.add_sized(
-                Vec2::new(ui.available_width(), 24.0),
+                Vec2::new(field_w, 24.0),
                 TextEdit::singleline(&mut s.llm.model)
                     .font(FontId::monospace(12.0))
                     .hint_text(RichText::new("gpt-4o / qwen-vl-max / claude-sonnet-4-20250514").color(p.faint)),
@@ -5525,20 +5589,29 @@ impl BarApp {
             if resp.lost_focus() && s.dirty_since.is_some() {
                 *save_immediate = true;
             }
+            if button(ui, "粘贴", p.secondary_tint(), Lead::None, true, ButtonSpec::CHIP)
+                .on_hover_text("从系统剪贴板粘贴模型名称（也支持 Ctrl+V）")
+                .clicked()
+                && let Some(text) = read_clipboard_text()
+            {
+                s.llm.model = text.trim().to_owned();
+                s.llm_test_state = LlmTestState::Idle;
+                *save_immediate = true;
+            }
         });
 
-        // 4. API Key (masked) + visibility toggle + env var + live source badge
+        // 4. API Key (masked) + one-click paste + visibility toggle + env var + live source badge
         ui.horizontal(|ui| {
             ui.label(RichText::new("API Key").size(12.0).color(p.muted));
-            let toggle_w = 70.0;
-            let field_w = (ui.available_width() - toggle_w - 6.0).max(120.0);
+            let buttons_w = 128.0;
+            let field_w = (ui.available_width() - buttons_w - 10.0).max(120.0);
             let resp = ui.add_sized(
                 Vec2::new(field_w, 24.0),
                 TextEdit::singleline(&mut s.llm.api_key)
                     .password(!s.show_api_key)
                     .font(FontId::monospace(12.0))
                     .hint_text(
-                        RichText::new("留空则自动读取下方环境变量（本地 Ollama 无需填写）")
+                        RichText::new("支持 Ctrl+V 或点右侧粘贴（留空读下方环境变量）")
                             .color(p.faint),
                     ),
             );
@@ -5547,6 +5620,15 @@ impl BarApp {
                 *mark_debounced = true;
             }
             if resp.lost_focus() && s.dirty_since.is_some() {
+                *save_immediate = true;
+            }
+            if button(ui, "粘贴", p.secondary_tint(), Lead::None, true, ButtonSpec::CHIP)
+                .on_hover_text("从系统剪贴板粘贴 API Key（自动去除首尾换行/空格）")
+                .clicked()
+                && let Some(text) = read_clipboard_text()
+            {
+                s.llm.api_key = text.trim().to_owned();
+                s.llm_test_state = LlmTestState::Idle;
                 *save_immediate = true;
             }
             let eye_label = if s.show_api_key { "隐藏" } else { "显示" };
@@ -5584,9 +5666,12 @@ impl BarApp {
             }
 
             let source = s.llm.api_key_source();
-            let ready = s.llm.is_ready();
-            let (badge_text, badge_color) = if ready {
-                (format!("密钥状态: {source}"), p.ok)
+            let (badge_text, badge_color) = if s.llm.base_url.trim().is_empty() {
+                ("配置不完整：请填写 Base URL".to_owned(), p.amber)
+            } else if s.llm.model.trim().is_empty() {
+                ("配置不完整：请填写 Model 名称".to_owned(), p.amber)
+            } else if s.llm.is_ready() {
+                (format!("密钥状态: {source} · 已就绪"), p.ok)
             } else {
                 (format!("密钥状态: {source}（请填写 Key 或设环境变量）"), p.amber)
             };
@@ -7351,6 +7436,8 @@ fn button_raw(
     let icon_width = match lead {
         Lead::None => 0.0,
         Lead::Eye { .. } => 13.0,
+        Lead::Mic { .. } => 16.0,
+        Lead::Spinner => 13.0,
         _ => LEAD_SIZE,
     };
     let lead_width = match lead {

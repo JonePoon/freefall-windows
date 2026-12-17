@@ -113,7 +113,12 @@ pub fn check_dangerous(cmd: &Value, hint: &str) -> Option<(String, String)> {
     if kind == "computer.text"
         && let Some(text) = cmd["text"].as_str()
     {
-        let lower = text.to_ascii_lowercase();
+        // Collapse repeated spaces/tabs so `rm  -rf` or `reg   delete` cannot bypass matching.
+        let normalized: String = text
+            .to_ascii_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         const DANGEROUS_SHELL_PATTERNS: &[(&str, &str)] = &[
             ("rm -rf", "递归强制删除文件 (rm -rf)"),
             ("rm -fr", "递归强制删除文件 (rm -fr)"),
@@ -121,13 +126,18 @@ pub fn check_dangerous(cmd: &Value, hint: &str) -> Option<(String, String)> {
             ("rmdir /s", "Windows 命令行递归删除目录 (rmdir /s)"),
             ("rd /s", "Windows 命令行递归删除目录 (rd /s)"),
             ("erase /", "Windows 命令行删除文件 (erase /)"),
+            ("remove-item -recurse", "PowerShell 递归删除文件 (Remove-Item -Recurse)"),
             ("format ", "格式化磁盘命令 (format)"),
+            ("format-volume", "PowerShell 格式化磁盘卷 (Format-Volume)"),
             ("shutdown", "系统关机或重启命令 (shutdown)"),
             ("restart-computer", "PowerShell 重启计算机"),
             ("stop-computer", "PowerShell 关闭计算机"),
             ("reg delete", "删除 Windows 注册表项 (reg delete)"),
             ("powershell -enc", "执行编码的 PowerShell 命令"),
+            ("powershell -encodedcommand", "执行编码的 PowerShell 命令"),
             ("powershell -e ", "执行编码的 PowerShell 命令"),
+            ("cmd /c", "通过 cmd 执行系统命令"),
+            ("cmd.exe /c", "通过 cmd.exe 执行系统命令"),
             ("invoke-expression", "执行动态 PowerShell 表达式 (IEX)"),
             ("diskpart", "磁盘分区管理工具 (diskpart)"),
             ("bcdedit", "修改 Windows 启动配置 (bcdedit)"),
@@ -138,7 +148,7 @@ pub fn check_dangerous(cmd: &Value, hint: &str) -> Option<(String, String)> {
             ("icacls ", "修改文件系统权限 (icacls)"),
         ];
         for (pat, desc) in DANGEROUS_SHELL_PATTERNS {
-            if lower.contains(pat) {
+            if normalized.contains(pat) {
                 let preview: String = text.trim().chars().take(120).collect();
                 return Some((
                     format!("高危命令输入：{desc}"),

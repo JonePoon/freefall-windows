@@ -1024,10 +1024,20 @@ pub fn translate_action(
                     "y": map_y(py),
                 }));
             }
+            let clean_dx = if dx.is_finite() {
+                dx.clamp(-5000.0, 5000.0)
+            } else {
+                0.0
+            };
+            let clean_dy = if dy.is_finite() {
+                dy.clamp(-5000.0, 5000.0)
+            } else {
+                0.0
+            };
             cmds.push(json!({
                 "type": "computer.scroll",
-                "delta_x": dx,
-                "delta_y": dy,
+                "delta_x": clean_dx,
+                "delta_y": clean_dy,
             }));
             cmds
         }

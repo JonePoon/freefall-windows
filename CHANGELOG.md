@@ -1,5 +1,21 @@
 # 变更日志 (Changelog)
 
+## v0.8.2 (2026-12-18) — 剪贴板粘贴修复、UI/协议联动打磨与全仓安全治理验收
+
+### 修复与体验升级
+- **彻底修复 Windows 输入框无法粘贴问题**：在 `Cargo.toml` 中为 `egui-winit` 显式开启 `clipboard` 特性（启用 `arboard` / `clipboard-win`），打通全界面原生 `Ctrl+V` / `Ctrl+C` / `Ctrl+X`；并在 `Settings → Model / LLM` 的 Base URL、Model 名称与 API Key 输入框旁新增原生 Win32 **「粘贴」** 一键按钮（自动去除首尾空白与换行）。
+- **修复悬浮条 `Voice` 按钮图标与文字重叠**：在 `button_raw` 中为 `Lead::Mic` 与 `Lead::Spinner` 分配精确图标宽度。
+- **修复协议切换与 `Skydive` 预设状态不同步**：新增 `LlmConfig::set_provider()` 并在 CLI `--provider` / `--llm-base-url` 与 UI 手动切换协议时自动同步预设、默认地址与模型；`requires_api_key()` 仅对本机回环地址与 Skydive 免密；设置页状态清晰区分缺少 Base URL / Model / API Key。
+- **增强推理型视觉大模型兼容**：将 `DEFAULT_MAX_TOKENS` 由 `1024` 提升至 `4096`，完整兼容带长思维链的视觉大模型，并统一 HTTP User-Agent 与 Referer 为 `landdive`。
+
+### 工程治理与安全加固（`poteto-engineering-governance`）
+- **安全反例修复**：
+  - `win_open::validate_target`：新增拦截 Windows UNC 远程共享路径（`\\` / `//`）、带空格引号路径参数绕过（`"C:\Program Files\evil.bat" arg`）以及 NTFS ADS 流绕过（`evil.bat:$DATA`）。
+  - `llm::safety::check_dangerous`：增加连续空白/Tab 归一化匹配，阻断 `rm  -rf` / `reg   delete` 等多空格绕过，补充 `cmd.exe /c` / `Remove-Item -Recurse` / `Format-Volume`。
+  - `llm::prompt::translate_action`：为滚动增量增加有限数校验与限幅，避免 `NaN` / `±Inf` 序列化为 JSON `null`。
+  - `llm::config::redact_secret`：扩展脱敏前缀（`nvapi-`、`gsk_`、`xai-`、`hf_`、`ghp_`、`github_pat_`、`Basic`）。
+- **机械化契约与属性测试**：新增 `tests/governance_contracts.rs`（4 项文档/代码一致性与防密钥泄漏契约）与 `tests/property_invariants.rs`（9 项属性与不变量回归测试），删除上游遗留无引用旧文档 `docs/protocol.md`（15.3 KB）。
+
 ## v0.8.1 (2026-12-17) — 品牌更名 Landdive 与全新 `LDive` Logo 发布
 
 - **项目全面更名为 `Landdive` (`landdive`)**：Crate / 二进制可执行文件更名为 `landdive.exe`，默认配置与状态目录迁至 `%APPDATA%\landdive\config.toml` 与 `%LOCALAPPDATA%\landdive`，Windows 托盘、悬浮条标题、单实例锁与 `--probe` 诊断标题同步更新。

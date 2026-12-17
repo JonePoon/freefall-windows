@@ -73,7 +73,16 @@ pub fn validate_target(target: &str) -> Result<()> {
         "Open target contains control characters"
     );
 
-    let lower = trimmed.to_ascii_lowercase();
+    let unquoted = trimmed
+        .trim_matches(|c| c == '"' || c == '\'')
+        .trim();
+    ensure!(!unquoted.is_empty(), "Empty open target");
+    ensure!(
+        !unquoted.starts_with(r"\\") && !unquoted.starts_with("//"),
+        "Blocked UNC/network share path in open target"
+    );
+
+    let lower = unquoted.to_ascii_lowercase();
     for scheme in BLOCKED_SCHEMES {
         ensure!(
             !lower.starts_with(scheme),
@@ -86,14 +95,16 @@ pub fn validate_target(target: &str) -> Result<()> {
         return Ok(());
     }
 
-    // Check both the full target and its leading whitespace-delimited token so
-    // `"script.bat arg"` or trailing quotes/dots cannot bypass extension filtering.
-    let candidates = [
-        trimmed,
-        trimmed.split_whitespace().next().unwrap_or(trimmed),
-    ];
-    for candidate in candidates {
-        let stripped = candidate.trim_matches(|c| c == '"' || c == '\'' || c == '.');
+    // Extract both the full string, the quoted leading executable path (handles spaces such as
+    // `"C:\Program Files\evil.bat" arg`), and the first whitespace token so no quoting/argument
+    // combination can bypass extension filtering.
+    let quoted_first = extract_leading_token(trimmed);
+    let ws_first = unquoted.split_whitespace().next().unwrap_or(unquoted);
+    for candidate in [trimmed, unquoted, quoted_first, ws_first] {
+        let stripped = candidate
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .trim_end_matches(|c: char| c == '.' || c.is_whitespace());
         if let Some(ext) = extract_extension(stripped)
             && BLOCKED_EXTENSIONS.contains(&ext.as_str())
         {
@@ -104,9 +115,27 @@ pub fn validate_target(target: &str) -> Result<()> {
     Ok(())
 }
 
+fn extract_leading_token(input: &str) -> &str {
+    let trimmed = input.trim();
+    if let Some(rest) = trimmed.strip_prefix('"')
+        && let Some(end) = rest.find('"')
+    {
+        return &rest[..end];
+    }
+    if let Some(rest) = trimmed.strip_prefix('\'')
+        && let Some(end) = rest.find('\'')
+    {
+        return &rest[..end];
+    }
+    trimmed.split_whitespace().next().unwrap_or(trimmed)
+}
+
 fn extract_extension(path: &str) -> Option<String> {
     let file_name = path.rsplit(['\\', '/']).next()?;
-    let (_, ext) = file_name.rsplit_once('.')?;
+    // Strip NTFS Alternate Data Streams (`evil.bat:$DATA` / `evil.ps1:hidden`) before extension lookup.
+    let without_ads = file_name.split(':').next().unwrap_or(file_name);
+    let clean_name = without_ads.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    let (_, ext) = clean_name.rsplit_once('.')?;
     let clean = ext.trim_end_matches('.');
     (!clean.is_empty()).then(|| clean.to_ascii_lowercase())
 }

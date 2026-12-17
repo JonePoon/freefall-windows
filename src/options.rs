@@ -778,14 +778,17 @@ impl Options {
                     cfg.apply_preset(preset.id);
                 }
             } else if let Some(kind) = LlmProviderKind::parse_loose(raw_provider) {
-                cfg.provider = kind;
-                if kind == LlmProviderKind::Skydive {
-                    cfg.preset = "skydive".to_owned();
-                }
+                cfg.set_provider(kind);
             }
         }
         if let Some(url) = &self.llm_base_url {
             cfg.base_url.clone_from(url);
+            if let Some(preset) = find_preset(&cfg.preset)
+                && !preset.base_url.eq_ignore_ascii_case(url.trim())
+                && cfg.provider == LlmProviderKind::OpenAiCompatible
+            {
+                cfg.preset = "custom".to_owned();
+            }
         }
         if let Some(model) = &self.llm_model {
             cfg.model.clone_from(model);

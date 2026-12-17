@@ -13,7 +13,7 @@ use crate::llm::config::{LlmConfig, LlmProviderKind, redact_secret};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-const DEFAULT_MAX_TOKENS: u32 = 1024;
+const DEFAULT_MAX_TOKENS: u32 = 4096;
 const JPEG_RESIZE_QUALITY: u8 = 82;
 const MAX_ERROR_BODY_CHARS: usize = 400;
 
@@ -119,7 +119,7 @@ impl LlmClient {
         let http = Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
-            .user_agent(concat!("freefall/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("landdive/", env!("CARGO_PKG_VERSION")))
             .build()
             .context("Failed to build LLM HTTP client")?;
 
@@ -200,7 +200,7 @@ impl LlmClient {
                 }
                 if self.config.base_url.to_ascii_lowercase().contains("openrouter.ai") {
                     req = req
-                        .header("HTTP-Referer", "https://freefall.local")
+                        .header("HTTP-Referer", "https://landdive.local")
                         .header("X-Title", "Landdive");
                 }
             }
