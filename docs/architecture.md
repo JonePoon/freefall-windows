@@ -1,6 +1,6 @@
 # 系统架构与模块设计
 
-本文档说明 `freefall-windows`（v0.8.0）在保留原有 Windows 原生图形/输入能力的基础上，如何以零侵入、无 Python 依赖的方式引入多 LLM 视觉闭环引擎与微软 Windows 深度特性。
+本文档说明 Landdive (`LDive`)（v0.8.0）在保留原有 Windows 原生图形/输入能力的基础上，如何以零侵入、无 Python 依赖的方式引入多 LLM 视觉闭环引擎与微软 Windows 深度特性。
 
 ---
 
@@ -53,7 +53,7 @@ src/
 │   ├── mod.rs                # 公共类型与模块导出
 │   ├── config.rs             # LlmProviderKind, AgentMode, 12 厂商预设, 密钥解析与脱敏
 │   ├── client.rs             # OpenAI 兼容 / Anthropic / Gemini 协议适配, 图像缩放, 连通测试
-│   ├── prompt.rs             # Windows 系统提示词, 容错 JSON 解析器, 动作到 Freefall 协议翻译
+│   ├── prompt.rs             # Windows 系统提示词, 容错 JSON 解析器, 动作到 Landdive 协议翻译
 │   ├── safety.rs             # Drive/Guide/Dry-run 策略, 高危键/命令/敏感词拦截, 预览渲染
 │   ├── agent.rs              # 复用 Session/Peer 的多步视觉闭环 (run / run_controlled)
 │   └── stt.rs                # Windows WASAPI (cpal) 16kHz WAV 录音 + Whisper 兼容转写
@@ -93,4 +93,4 @@ src/
 
 ### 3.4 零原生依赖裁剪 (`Cargo.toml`)
 
-原版为支持 WebRTC 强依赖 `openh264`、`opus` 与 `webrtc`（在 Windows 上编译需安装 NASM 与 CMake）。本仓库将其拆入可选 feature `skydive-rtc`（默认关闭），使 `freefall.exe` 主程序仅依赖纯 Rust crate 与微软官方 `windows = "0.62"` / `windows-sys = "0.61"`，开箱编译零障碍；同时仍支持通过同目录预编译的 `freefall-rtc.exe` 按需切回原 Skydive 模式。
+原版为支持 WebRTC 强依赖 `openh264`、`opus` 与 `webrtc`（在 Windows 上编译需安装 NASM 与 CMake）。本仓库将其拆入可选 feature `skydive-rtc`（默认关闭），使 `landdive.exe` 主程序仅依赖纯 Rust crate 与微软官方 `windows = "0.62"` / `windows-sys = "0.61"`，开箱编译零障碍；同时仍支持通过同目录预编译的 `freefall-rtc.exe` 按需切回原 Skydive 模式。

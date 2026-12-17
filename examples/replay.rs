@@ -3,7 +3,7 @@ use std::{env, process::Command};
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
-use freefall::{backend::Backend, options::Options};
+use landdive::{backend::Backend, options::Options};
 use serde_json::{Value, json};
 use tokio::io::{self, AsyncBufReadExt, BufReader};
 

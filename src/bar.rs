@@ -3337,7 +3337,7 @@ fn spawn_driver(
                                 let _ = p.renderer.set_visible(true).await;
                                 let _ = p
                                     .renderer
-                                    .status("freefall Overlay Test — click right through", Tone::Info)
+                                    .status("LDive · Landdive Overlay Test — click right through", Tone::Info)
                                     .await;
                                 if let Err(e) = demo::draw_sample_overlay(&p.renderer, p.screen).await {
                                     emit_session(
@@ -3445,7 +3445,7 @@ fn spawn_driver(
                                         emit_session(
                                             &events,
                                             &repaint,
-                                            SessionEvent::Log("Signed out of Freefall".into()),
+                                            SessionEvent::Log("Signed out of Landdive".into()),
                                         );
                                     }
                                 }
@@ -4041,7 +4041,7 @@ impl BarApp {
                 .add(
                     egui::Image::new(&self.mark)
                         .fit_to_exact_size(Vec2::splat(22.0))
-                        .alt_text("Freefall")
+                        .alt_text("LDive — Landdive")
                         .sense(Sense::drag()),
                 )
                 .on_hover_text("Drag to move");
@@ -4433,7 +4433,7 @@ impl BarApp {
             let wordmark = ui.add(
                 egui::Image::new(self.active_wordmark())
                     .max_height(25.0)
-                    .alt_text("Freefall")
+                    .alt_text("LDive — Landdive")
                     .sense(Sense::drag()),
             );
             if wordmark.drag_started() {
@@ -6650,7 +6650,7 @@ impl BarApp {
                     .font(FontId::proportional(12.5))
                     .desired_rows(2)
                     .desired_width(f32::INFINITY)
-                    .hint_text(RichText::new("hey freefall").color(p.faint)),
+                    .hint_text(RichText::new("hey landdive").color(p.faint)),
             );
             if start_resp.changed() {
                 *mark_debounced = true;
@@ -6669,7 +6669,7 @@ impl BarApp {
                     .font(FontId::proportional(12.5))
                     .desired_rows(2)
                     .desired_width(f32::INFINITY)
-                    .hint_text(RichText::new("stop freefall").color(p.faint)),
+                    .hint_text(RichText::new("stop landdive").color(p.faint)),
             );
             if stop_resp.changed() {
                 *mark_debounced = true;
@@ -8053,7 +8053,7 @@ pub fn run(opts: Options, runtime: Handle) -> Result<()> {
         match single_instance::acquire_bar(&opts, &runtime)? {
             AcquireOutcome::Primary(guard) => Some(guard),
             AcquireOutcome::ActivatedExisting => {
-                eprintln!("freefall: control bar is already running; focusing existing window");
+                eprintln!("landdive: control bar is already running; focusing existing window");
                 return Ok(());
             }
         }
@@ -8077,7 +8077,7 @@ pub fn run(opts: Options, runtime: Handle) -> Result<()> {
                 emit(&activate_tx, &activate_repaint, BarEvent::Activate);
             }),
         ) {
-            eprintln!("freefall: warning: single-instance listener unavailable: {err:#}");
+            eprintln!("landdive: warning: single-instance listener unavailable: {err:#}");
         }
     }
 
@@ -8122,8 +8122,8 @@ pub fn run(opts: Options, runtime: Handle) -> Result<()> {
     };
     let initial_position = restored_position.map(|p| BarPosition { x: p.x, y: p.y });
     let mut viewport = ViewportBuilder::default()
-        .with_title("freefall")
-        .with_app_id("freefall-bar")
+        .with_title("Landdive")
+        .with_app_id("landdive-bar")
         .with_icon(icon)
         .with_inner_size(initial_size)
         .with_min_inner_size(initial_size)
@@ -8143,23 +8143,23 @@ pub fn run(opts: Options, runtime: Handle) -> Result<()> {
     let palette = Palette::for_theme(opts.bar_theme());
     let shutdown_tx = action_tx.clone();
     let ui_result = eframe::run_native(
-        "freefall",
+        "Landdive",
         native_options,
         Box::new(move |cc| {
             configure_visuals(&cc.egui_ctx, &palette);
             crate::fonts::install(&cc.egui_ctx);
             let wordmark_light = cc.egui_ctx.load_texture(
-                "freefall-wordmark-light",
+                "landdive-wordmark-light",
                 wordmark_light,
                 egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)),
             );
             let wordmark_dark = cc.egui_ctx.load_texture(
-                "freefall-wordmark-dark",
+                "landdive-wordmark-dark",
                 wordmark_dark,
                 egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)),
             );
             let mark = cc.egui_ctx.load_texture(
-                "freefall-mark",
+                "landdive-mark",
                 mark,
                 egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)),
             );
@@ -8486,16 +8486,16 @@ mod tests {
 
         state.apply_bar_event(BarEvent::WakeStatus {
             listening: true,
-            text: "Listening locally for “hey freefall”".into(),
+            text: "Listening locally for “hey landdive”".into(),
         });
         assert!(state.wake_ready);
-        assert_eq!(state.status_line, "Listening locally for “hey freefall”");
+        assert_eq!(state.status_line, "Listening locally for “hey landdive”");
 
         // Connecting and disconnecting restores standby status while wake_word stays enabled.
         state.apply_event(SessionEvent::State(ConnectionState::Connected));
         assert_eq!(state.status_line, "Connected to Skydive");
         state.apply_event(SessionEvent::State(ConnectionState::Disconnected));
-        assert_eq!(state.status_line, "Listening locally for “hey freefall”");
+        assert_eq!(state.status_line, "Listening locally for “hey landdive”");
 
         // Listener failure resets the toggle off cleanly and surfaces the error.
         state.apply_bar_event(BarEvent::WakeError("missing pacat".into()));
@@ -8561,7 +8561,7 @@ mod tests {
     #[test]
     fn settings_editor_auto_saves_to_toml_and_updates_bar_state() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let config_path = dir.path().join("freefall").join("config.toml");
+        let config_path = dir.path().join("landdive").join("config.toml");
 
         let mut opts = Options::parse_from([
             "freefall",
@@ -8697,7 +8697,7 @@ mod tests {
     #[test]
     fn typewriter_setting_persists_reloads_and_updates_session_options() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let config_path = dir.path().join("freefall").join("config.toml");
+        let config_path = dir.path().join("landdive").join("config.toml");
 
         let opts = Options::parse_from([
             "freefall",
@@ -8927,7 +8927,7 @@ mod tests {
         // Toggle Dark and autosave to isolated XDG config.toml.
         state.settings.bar_theme = BarTheme::Dark;
         let saved = state.settings.save_now().expect("dark theme should save");
-        let config_path = dir.path().join("freefall").join("config.toml");
+        let config_path = dir.path().join("landdive").join("config.toml");
         assert_eq!(state.settings.path.as_deref(), Some(config_path.as_path()));
 
         let raw = std::fs::read_to_string(&config_path)?;
@@ -8983,7 +8983,7 @@ mod tests {
     #[tokio::test]
     async fn no_wake_word_cannot_start_after_unrelated_autosave_or_reload() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let freefall_dir = dir.path().join("freefall");
+        let freefall_dir = dir.path().join("landdive");
         std::fs::create_dir_all(&freefall_dir)?;
         let config_path = freefall_dir.join("config.toml");
         std::fs::write(&config_path, "wake_word = true\n")?;
@@ -9065,7 +9065,7 @@ mod tests {
     fn existing_config_and_legacy_session_json_preserved_independently_of_cli_overrides()
     -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let freefall_dir = dir.path().join("freefall");
+        let freefall_dir = dir.path().join("landdive");
         std::fs::create_dir_all(&freefall_dir)?;
         let json_path = freefall_dir.join("session.json");
         let toml_path = freefall_dir.join("config.toml");
@@ -9522,7 +9522,7 @@ mod tests {
     #[test]
     fn transient_session_context_combines_without_modifying_config_toml() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let freefall_dir = dir.path().join("freefall");
+        let freefall_dir = dir.path().join("landdive");
         std::fs::create_dir_all(&freefall_dir)?;
         let config_path = freefall_dir.join("config.toml");
         std::fs::write(
@@ -9814,7 +9814,7 @@ mod tests {
     #[test]
     fn promote_session_context_to_defaults_appends_idempotently_and_handles_errors() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let config_path = dir.path().join("freefall").join("config.toml");
+        let config_path = dir.path().join("landdive").join("config.toml");
 
         let mut opts = Options::parse_from([
             "freefall",
@@ -10208,7 +10208,7 @@ mod tests {
     #[test]
     fn audio_device_settings_autosave_reload_and_respect_cli_overrides() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let config_path = dir.path().join("freefall").join("config.toml");
+        let config_path = dir.path().join("landdive").join("config.toml");
 
         let opts = Options::parse_from([
             "freefall",
@@ -10837,7 +10837,7 @@ mod tests {
     #[test]
     fn settings_editor_llm_presets_mode_cycle_and_stt_autosave() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let config_path = dir.path().join("freefall").join("config.toml");
+        let config_path = dir.path().join("landdive").join("config.toml");
         let opts = Options::parse_from([
             "freefall",
             "--bar",

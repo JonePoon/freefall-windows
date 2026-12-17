@@ -2,27 +2,27 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="src/brand/wordmark-dark.svg">
-  <img src="src/brand/wordmark.svg" width="284" alt="Freefall Windows">
+  <img src="src/brand/wordmark.svg" width="320" alt="LDive — Landdive">
 </picture>
 
-### Windows 原生多 LLM 视觉桌面 Agent 与点击穿透透明标注客户端
+### Landdive (`LDive`) — Windows 原生多 LLM 视觉桌面 Agent 与点击穿透透明标注客户端
 
 **彻底摆脱 GPT / OpenAI Skydive 独占 · 单一 Rust 原生 EXE · 深度适配微软 Windows 10 / 11**
 
-[![Release](https://img.shields.io/github/v/release/JonePoon/freefall-windows?color=0EA5E9&style=flat-square)](https://github.com/JonePoon/freefall-windows/releases/latest)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square&logo=windows)](https://github.com/JonePoon/freefall-windows/releases/latest)
+[![Release](https://img.shields.io/github/v/release/JonePoon/landdive?color=0EA5E9&style=flat-square)](https://github.com/JonePoon/landdive/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square&logo=windows)](https://github.com/JonePoon/landdive/releases/latest)
 [![Rust](https://img.shields.io/badge/Rust-Edition%202024-F97316?style=flat-square&logo=rust)](Cargo.toml)
 [![Multi-LLM](https://img.shields.io/badge/Models-OpenAI%20%7C%20Claude%20%7C%20Gemini%20%7C%20DeepSeek%20%7C%20Qwen%20%7C%20Ollama-10B981?style=flat-square)](docs/providers.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-3B82F6?style=flat-square)](LICENSE)
 
-[**下载最新 Windows 版**](https://github.com/JonePoon/freefall-windows/releases/latest) · [**大模型接入指南**](docs/providers.md) · [**Windows 适配与安全指南**](docs/windows-guide.md) · [**系统架构设计**](docs/architecture.md) · [**变更日志**](CHANGELOG.md)
+[**下载最新 Windows 版**](https://github.com/JonePoon/landdive/releases/latest) · [**大模型接入指南**](docs/providers.md) · [**Windows 适配与安全指南**](docs/windows-guide.md) · [**系统架构设计**](docs/architecture.md) · [**变更日志**](CHANGELOG.md)
 
 </div>
 
 <br>
 
 <div align="center">
-  <img src="docs/assets/demo-hero-windows.gif" width="880" alt="Freefall Windows 多 LLM 端到端演示：DXGI 截屏 + Win32 UIA 控件感知 + Unicode 中文输入 + 点击穿透透明画布标注">
+  <img src="docs/assets/demo-hero-windows.gif" width="880" alt="Landdive (LDive) Windows 多 LLM 端到端演示：DXGI 截屏 + Win32 UIA 控件感知 + Unicode 中文输入 + 点击穿透透明画布标注">
   <br>
   <sub><strong>实时视觉闭环演示</strong>：任意多模态大模型观看 Windows 桌面 + Win32 UI Automation 控件树 → 稳定写入中文 → 在点击穿透透明画布上实时画框、画箭头与文字卡片。</sub>
 </div>
@@ -33,13 +33,13 @@
 
 社区里有两个同名的 Freefall 项目，但各有局限：
 
-| 特性对比 | 原版 `colonelpanic8/freefall` | `walidboulanouar/freefall` | **本项目 `freefall-windows` (v0.8.0)** |
+| 特性对比 | 原版 `colonelpanic8/freefall` | `walidboulanouar/freefall` | **本项目 `Landdive (LDive)` (v0.8.1)** |
 |---|---|---|---|
 | **支持的大模型** | 仅限 OpenAI Skydive（需 ChatGPT 账号） | 多模型（OpenAI / Claude / Gemini / Ollama 等） | **全模型原生支持（12 个一键预设 + 任意兼容接口）+ 可选 Skydive** |
 | **Windows GUI 悬浮条** | 原生 Rust 透明悬浮条 | 仅 macOS 有 Swift App，Windows 为无头 CLI 预览 | **原生 Rust 透明悬浮条 + 内置 Model/LLM 设置页 + 托盘** |
 | **Windows 点击穿透画布** | Win32 `WS_EX_LAYERED \| WS_EX_TRANSPARENT` | Windows 暂不支持屏幕画笔 | **完整保留并适配任意多模态大模型画框 / 画圈 / 箭头 / 中文卡片** |
 | **Windows UIA 控件感知** | 无 | 有（未实机验收） | **原生 `IUIAutomation` 前台控件提取 + 严格密码框屏蔽 + 实机验证** |
-| **运行依赖** | 单 EXE（需伴生 `freefall-rtc.exe`） | 需捆绑 Python 运行时 + 本地 WebSocket Brain | **单一纯 Rust `freefall.exe`，零 Python 依赖，双击即用** |
+| **运行依赖** | 单 EXE（需伴生 `freefall-rtc.exe`） | 需捆绑 Python 运行时 + 本地 WebSocket Brain | **单一纯 Rust `landdive.exe`，零 Python 依赖，双击即用** |
 | **安全模式与急停** | 基础确认弹窗 | Drive / Guide / Dry-run + 风险拦截 | **三模式快切 + 高危操作拦截确认 + 全局 `WH_KEYBOARD_LL` 双按 `Esc` 急停** |
 
 ---
@@ -51,7 +51,7 @@
     <td align="center" width="50%">
       <img src="docs/assets/demo-providers-ui.gif" alt="Freefall Windows 设置面板一键切换多大模型厂商预设并测试连通性">
       <br>
-      <sub><strong>12 大厂商预设一键切换 &amp; 实时连通测试</strong> — 悬浮条内置 <code>Model / LLM</code> 设置页，自动保存至 <code>%APPDATA%\freefall\config.toml</code>，彻底摆脱 ChatGPT 登录限制。</sub>
+      <sub><strong>12 大厂商预设一键切换 &amp; 实时连通测试</strong> — 悬浮条内置 <code>Model / LLM</code> 设置页，自动保存至 <code>%APPDATA%\landdive\config.toml</code>，彻底摆脱 ChatGPT 登录限制。</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/assets/demo-modes-safety.gif" alt="Guide、Dry-run、Drive 三种安全控制模式与全局双 Esc 急停演示">
@@ -104,7 +104,7 @@ flowchart LR
 | `gemini` | Google Gemini | Gemini 原生 | `https://generativelanguage.googleapis.com` | `gemini-2.5-flash` | `GEMINI_API_KEY` | 需要 |
 | `ollama` | Ollama (本地离线) | OpenAI 兼容 | `http://127.0.0.1:11434/v1` | `qwen2.5vl:7b` | *(无)* | **免 Key** |
 | `lmstudio` | LM Studio (本地离线) | OpenAI 兼容 | `http://127.0.0.1:1234/v1` | `qwen2.5-vl-7b-instruct` | *(无)* | **免 Key** |
-| `custom` | 自定义 OpenAI 兼容 / OneAPI | OpenAI 兼容 | `http://127.0.0.1:8000/v1` | `gpt-4o-mini` | `FREEFALL_LLM_API_KEY` | 视地址而定 |
+| `custom` | 自定义 OpenAI 兼容 / OneAPI | OpenAI 兼容 | `http://127.0.0.1:8000/v1` | `gpt-4o-mini` | `LANDDIVE_LLM_API_KEY` | 视地址而定 |
 | `skydive` | OpenAI Skydive (原 WebRTC) | Skydive | *(WebRTC)* | *(Skydive)* | *(ChatGPT OAuth)* | ChatGPT 登录 |
 
 > [!TIP]
@@ -116,7 +116,7 @@ flowchart LR
 
 ### 1. 下载即用（推荐）
 
-从 [**GitHub Releases**](https://github.com/JonePoon/freefall-windows/releases/latest) 下载 `freefall-v0.8.0-windows-x86_64.zip`，解压后直接**双击 `freefall.exe`** 启动桌面透明悬浮条（无黑框控制台，无需安装 Python 或 VC++ 运行库）：
+从 [**GitHub Releases**](https://github.com/JonePoon/landdive/releases/latest) 下载 `landdive-v0.8.1-windows-x86_64.zip`，解压后直接**双击 `landdive.exe`** 启动桌面透明悬浮条（无黑框控制台，无需安装 Python 或 VC++ 运行库）：
 
 1. 点击悬浮条右侧展开箭头，打开 **Settings → Model / LLM**。
 2. 点选任意厂商预设（例如 **通义千问**、**DeepSeek**、**Claude**、**Gemini** 或本地 **Ollama**）。
@@ -126,7 +126,7 @@ flowchart LR
 ### 2. 离线体验透明穿透画布（无需任何 API Key）
 
 ```powershell
-.\freefall.exe --mode windows --demo
+.\landdive.exe --mode windows --demo
 ```
 
 ### 3. 命令行与自动化调用
@@ -134,20 +134,20 @@ flowchart LR
 ```powershell
 # 使用通义千问视觉模型直接执行 Windows 桌面任务
 $env:DASHSCOPE_API_KEY = "sk-xxxx"
-.\freefall.exe --llm-preset qwen --prompt "打开计算器并计算 128 * 36"
+.\landdive.exe --llm-preset qwen --prompt "打开计算器并计算 128 * 36"
 
 # 使用本地 Ollama（完全离线、无需 Key）进入 Guide 模式：仅在屏幕画箭头标注，禁止点击
-.\freefall.exe --provider ollama --llm-model qwen2.5vl:7b --agent-mode guide --prompt "圈出当前窗口里的设置入口"
+.\landdive.exe --provider ollama --llm-model qwen2.5vl:7b --agent-mode guide --prompt "圈出当前窗口里的设置入口"
 
 # 使用 Anthropic Claude 进入 Dry-run 演练模式：以橙色圆圈预览将要点击的位置
 $env:ANTHROPIC_API_KEY = "sk-ant-xxxx"
-.\freefall.exe --llm-preset anthropic --agent-mode dry-run --prompt "帮我清理浏览器缓存"
+.\landdive.exe --llm-preset anthropic --agent-mode dry-run --prompt "帮我清理浏览器缓存"
 
 # 交互式多轮终端（支持 /overlay off|on、/clear、/quit）
-.\freefall.exe --llm-preset openrouter --interactive --timeout 300
+.\landdive.exe --llm-preset openrouter --interactive --timeout 300
 
 # 环境与大模型配置诊断（自动脱敏密钥）
-.\freefall.exe --probe
+.\landdive.exe --probe
 ```
 
 ---
@@ -169,7 +169,7 @@ $env:ANTHROPIC_API_KEY = "sk-ant-xxxx"
 
 ## 配置文件与常用参数
 
-所有在悬浮条所做的修改均原子保存至 `%APPDATA%\freefall\config.toml`（CLI 参数仅覆盖单次运行）：
+所有在悬浮条所做的修改均原子保存至 `%APPDATA%\landdive\config.toml`（CLI 参数仅覆盖单次运行）：
 
 ```toml
 bar_theme = "dark"
@@ -234,22 +234,22 @@ language = "zh"
 
 ## 从源码编译（Windows）
 
-需要 **Rust 1.85+**（`edition = "2024"`、`x86_64-pc-windows-msvc`）与 **Visual Studio C++ Build Tools**。默认构建主程序 `freefall.exe` **无需 NASM / CMake / OpenH264 / Opus**：
+需要 **Rust 1.85+**（`edition = "2024"`、`x86_64-pc-windows-msvc`）与 **Visual Studio C++ Build Tools**。默认构建主程序 `landdive.exe` **无需 NASM / CMake / OpenH264 / Opus**：
 
 ```powershell
 # 建议将编译目录指向短英文路径，规避 Windows 260 字符路径限制
 $env:CARGO_TARGET_DIR = "$env:TEMP\freefall-target"
 
 # 1. 编译 Release 版多 LLM 主程序
-cargo build --release --bin freefall
+cargo build --release --bin landdive
 
 # 2. 运行全部单元测试（312+ 项测试，含多协议与 Windows 适配单测）
 $env:NO_PROXY = "127.0.0.1,localhost"
 cargo test --lib
-cargo test --bin freefall
+cargo test --bin landdive
 
 # 3. 严格静态检查
-cargo clippy --bin freefall -- -D warnings
+cargo clippy --bin landdive -- -D warnings
 
 # 4. 重新生成 README 演示动画 GIF（需 Python 3.11+ 与 Pillow）
 python scripts\generate-demos.py
@@ -258,7 +258,7 @@ python scripts\generate-demos.py
 如需同时重新编译可选的 OpenAI Skydive WebRTC 辅助进程 `freefall-rtc.exe`，安装 CMake 与 NASM 并先运行 `scripts\prepare-deps.ps1`：
 
 ```powershell
-cargo build --release --features skydive-rtc --bin freefall --bin freefall-rtc
+cargo build --release --features skydive-rtc --bin landdive --bin landdive-rtc
 ```
 
 ---

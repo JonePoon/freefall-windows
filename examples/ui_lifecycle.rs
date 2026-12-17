@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
-use freefall::options::chrome;
+use landdive::options::chrome;
 use futures_util::{SinkExt, StreamExt};
 use hound::{WavReader, WavWriter};
 #[cfg(unix)]

@@ -56,7 +56,7 @@ pub(crate) fn bar_instance_key_for(
     };
     let normalized = normalize_path(explicit, cwd);
     if let Some(dir) = default_config_dir {
-        let app_dir = dir.join("freefall");
+        let app_dir = dir.join("landdive");
         for name in [CONFIG_TOML_NAME, LEGACY_JSON_NAME] {
             let candidate = normalize_path(&app_dir.join(name), cwd);
             if paths_equal(&normalized, &candidate) {
@@ -605,7 +605,7 @@ mod windows_impl {
             }
         }
         Err(anyhow!(
-            "Another freefall --bar instance is already running, but signaling {pipe_name} failed: {}",
+            "Another landdive --bar instance is already running, but signaling {pipe_name} failed: {}",
             last_err
                 .map(|e| e.to_string())
                 .unwrap_or_else(|| "unknown error".into())
@@ -613,8 +613,8 @@ mod windows_impl {
     }
 
     pub(crate) fn acquire_with_key(key: &str, runtime: &Handle) -> Result<AcquireOutcome> {
-        let mutex_name = format!("Local\\freefall-{key}");
-        let pipe_name = format!(r"\\.\pipe\freefall-s{}-{key}", current_session_id());
+        let mutex_name = format!("Local\\landdive-{key}");
+        let pipe_name = format!(r"\\.\pipe\landdive-s{}-{key}", current_session_id());
         let wide_mutex = to_wide(&mutex_name);
 
         let handle = unsafe { CreateMutexW(std::ptr::null(), 0, wide_mutex.as_ptr()) };
@@ -689,8 +689,8 @@ mod tests {
     fn bar_instance_key_defaults_and_scopes_by_config() {
         let tmp = tempfile::tempdir().unwrap();
         let default_cfg_dir = tmp.path().join("cfg");
-        let default_toml = default_cfg_dir.join("freefall").join(CONFIG_TOML_NAME);
-        let legacy_json = default_cfg_dir.join("freefall").join(LEGACY_JSON_NAME);
+        let default_toml = default_cfg_dir.join("landdive").join(CONFIG_TOML_NAME);
+        let legacy_json = default_cfg_dir.join("landdive").join(LEGACY_JSON_NAME);
 
         // No explicit --config -> default key
         assert_eq!(

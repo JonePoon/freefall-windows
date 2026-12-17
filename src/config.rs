@@ -386,7 +386,7 @@ pub fn default_state_dir() -> Option<PathBuf> {
                     .filter(|v| !v.is_empty())
                     .map(|h| PathBuf::from(h).join(".local").join("state"))
             })
-            .map(|dir| dir.join("freefall"))
+            .map(|dir| dir.join("landdive"))
     }
     #[cfg(not(windows))]
     {
@@ -394,23 +394,23 @@ pub fn default_state_dir() -> Option<PathBuf> {
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("state")))
-            .map(|dir| dir.join("freefall"))
+            .map(|dir| dir.join("landdive"))
     }
 }
 
 pub fn default_toml_path() -> Option<PathBuf> {
-    default_config_dir().map(|dir| dir.join("freefall").join(CONFIG_TOML_NAME))
+    default_config_dir().map(|dir| dir.join("landdive").join(CONFIG_TOML_NAME))
 }
 
 pub fn legacy_json_path() -> Option<PathBuf> {
-    default_config_dir().map(|dir| dir.join("freefall").join(LEGACY_JSON_NAME))
+    default_config_dir().map(|dir| dir.join("landdive").join(LEGACY_JSON_NAME))
 }
 
 pub fn resolve_load_path_in(config_dir: Option<&Path>, explicit: Option<&Path>) -> Option<PathBuf> {
     if let Some(path) = explicit {
         return Some(path.to_path_buf());
     }
-    let dir = config_dir?.join("freefall");
+    let dir = config_dir?.join("landdive");
     let toml_path = dir.join(CONFIG_TOML_NAME);
     if toml_path.symlink_metadata().is_ok() {
         return Some(toml_path);
@@ -427,13 +427,13 @@ pub fn resolve_load_path(explicit: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// Target file for automatic writes: explicit `--config`/`--session-config` if provided,
-/// otherwise `$XDG_CONFIG_HOME/freefall/config.toml` (or `%APPDATA%\freefall\config.toml`).
+/// otherwise `$XDG_CONFIG_HOME/landdive/config.toml` (or `%APPDATA%\landdive\config.toml`).
 pub fn resolve_save_path_in(config_dir: Option<&Path>, explicit: Option<&Path>) -> Result<PathBuf> {
     if let Some(path) = explicit {
         return Ok(path.to_path_buf());
     }
     config_dir
-        .map(|dir| dir.join("freefall").join(CONFIG_TOML_NAME))
+        .map(|dir| dir.join("landdive").join(CONFIG_TOML_NAME))
         .context("Could not determine configuration directory")
 }
 
@@ -684,7 +684,7 @@ mod tests {
     #[test]
     fn xdg_discovery_prefers_config_toml_and_falls_back_to_session_json() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let freefall_dir = dir.path().join("freefall");
+        let freefall_dir = dir.path().join("landdive");
         let toml_path = freefall_dir.join(CONFIG_TOML_NAME);
         let json_path = freefall_dir.join(LEGACY_JSON_NAME);
 

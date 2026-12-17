@@ -1,6 +1,6 @@
 use anyhow::Result;
 use clap::Parser;
-use freefall::{
+use landdive::{
     auth,
     backend::Backend,
     options::{Mode, Options, Transport},
@@ -13,29 +13,29 @@ async fn run_async(opts: Options) -> Result<()> {
         return auth::login().await;
     }
     if opts.install_gnome_extension {
-        return freefall::gnome_overlay::install_extension().await;
+        return landdive::gnome_overlay::install_extension().await;
     }
     if opts.probe {
         return protocol::probe_with_options(&opts).await;
     }
     if opts.demo {
-        return freefall::demo::run(&opts).await;
+        return landdive::demo::run(&opts).await;
     }
     if opts.wake_word_enabled() {
-        return freefall::wake::run_headless(opts).await;
+        return landdive::wake::run_headless(opts).await;
     }
     let trace = Trace::open(opts.trace.as_deref())?;
     let backend = Backend::open(&opts).await?;
     match opts.transport() {
-        Transport::Rust => freefall::native::run(&opts, backend, trace).await,
-        Transport::Chrome => freefall::browser::run(opts, backend, trace).await,
+        Transport::Rust => landdive::native::run(&opts, backend, trace).await,
+        Transport::Chrome => landdive::browser::run(opts, backend, trace).await,
     }
 }
 
 fn run(mut opts: Options) -> Result<()> {
     #[cfg(target_os = "linux")]
     if opts.list_displays {
-        return freefall::backend::list_x11_displays();
+        return landdive::backend::list_x11_displays();
     }
     opts.load_session_config()?;
     opts.validate()?;
@@ -49,7 +49,7 @@ fn run(mut opts: Options) -> Result<()> {
         println!("{}", session["context"].as_str().unwrap_or_default());
         Ok(())
     } else if opts.bar {
-        freefall::bar::run(opts, runtime.handle().clone())
+        landdive::bar::run(opts, runtime.handle().clone())
     } else {
         runtime.block_on(run_async(opts))
     }
@@ -65,7 +65,7 @@ fn main() -> ExitCode {
     let desktop_launch = false;
 
     let mut opts = if desktop_launch {
-        Options::parse_from(["freefall", "--mode", "windows", "--bar"])
+        Options::parse_from(["landdive", "--mode", "windows", "--bar"])
     } else {
         Options::parse()
     };
@@ -86,7 +86,7 @@ fn main() -> ExitCode {
             if desktop_launch {
                 show_windows_startup_error(&e);
             }
-            eprintln!("freefall: {e:#}");
+            eprintln!("landdive: {e:#}");
             ExitCode::FAILURE
         }
     }
@@ -165,7 +165,7 @@ fn windows_cli_defaults_to_windows_mode_only_without_explicit_mode_flag() {
 fn show_windows_startup_error(error: &anyhow::Error) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
 
-    let title: Vec<_> = "Freefall".encode_utf16().chain([0]).collect();
+    let title: Vec<_> = "Landdive (LDive)".encode_utf16().chain([0]).collect();
     let message: Vec<_> = format!("{error:#}").encode_utf16().chain([0]).collect();
     unsafe {
         MessageBoxW(

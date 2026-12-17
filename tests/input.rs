@@ -8,7 +8,7 @@ use std::{env, fs, process::Command, time::Duration};
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use freefall::{
+use landdive::{
     backend::{Backend, Capture},
     options::{self, Options},
     protocol::Trace,

@@ -1,9 +1,9 @@
 [package]
-name = "freefall"
-default-run = "freefall"
-version = "0.8.0"
+name = "landdive"
+default-run = "landdive"
+version = "0.8.1"
 edition = "2024"
-description = "Windows-native multi-LLM visual desktop agent & click-through ink client (with optional Skydive WebRTC)"
+description = "Landdive (LDive) — Windows-native multi-LLM visual desktop agent & click-through ink client"
 license = "MIT"
 publish = false
 
@@ -12,7 +12,7 @@ default = []
 skydive-rtc = ["dep:openh264", "dep:opus", "dep:webrtc"]
 
 [[bin]]
-name = "freefall"
+name = "landdive"
 path = "src/main.rs"
 
 [[bin]]

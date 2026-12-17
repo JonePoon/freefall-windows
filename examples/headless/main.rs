@@ -30,7 +30,7 @@ mod linux {
 
     use anyhow::{Context, Result, bail, ensure};
     use clap::{Parser, ValueEnum};
-    use freefall::options::{chrome, executable};
+    use landdive::options::{chrome, executable};
     use image::{
         DynamicImage, GrayImage, ImageFormat, Luma, Rgb, RgbImage,
         imageops::{self, FilterType},

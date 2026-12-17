@@ -231,8 +231,9 @@ def make_win11_wallpaper(w: int, h: int) -> Image.Image:
     d.line([(cx + 35, iy + 7), (cx + 47, iy + 7)], fill=(224, 242, 254, 255), width=2)
     d.line([(cx + 35, iy + 12), (cx + 47, iy + 12)], fill=(224, 242, 254, 255), width=2)
     d.line([(cx + 35, iy + 17), (cx + 43, iy + 17)], fill=(224, 242, 254, 255), width=2)
-    draw_rounded_box(d, (cx + 62, iy, cx + 84, iy + 22), 5, fill=(14, 165, 233, 255))
-    d.text((cx + 66, iy + 3), "ff", font=font(FONT_MONO_BOLD, 13), fill=(255, 255, 255, 255))
+    # LDive badge icon on taskbar
+    ldive_tb = Image.open(ROOT / "src" / "brand" / "mark.png").convert("RGBA").resize((24, 24), Image.Resampling.LANCZOS)
+    img.alpha_composite(ldive_tb, (cx + 61, iy - 1))
 
     d.text((w - 116, h - tb_h + 6), "中文  23:58", font=font(FONT_CN_REG, 11), fill=(203, 213, 225, 255))
     d.text((w - 116, h - tb_h + 20), "2026/12/17", font=font(FONT_CN_REG, 10), fill=(148, 163, 184, 255))
@@ -264,9 +265,9 @@ def draw_floating_bar(
         outline=(71, 85, 105, 195),
         width=2,
     )
-    # ff. brand badge
-    draw_rounded_box(d, (x + 10, y + 10, x + 46, y + 42), 16, fill=(14, 165, 233, 255))
-    d.text((x + 17, y + 15), "ff.", font=font(FONT_MONO_BOLD, 17), fill=(255, 255, 255, 255))
+    # LDive brand badge (real mark.png + crisp pill)
+    ldive_icon = Image.open(ROOT / "src" / "brand" / "mark.png").convert("RGBA").resize((36, 36), Image.Resampling.LANCZOS)
+    layer.alpha_composite(ldive_icon, (x + 10, y + 8))
 
     # Model chip
     mx0 = x + 54
@@ -324,10 +325,10 @@ def build_demo_hero() -> None:
 
     prompt_full = "把发布待办写入记事本，并标出保存按钮"
     notepad_lines = [
-        "【Freefall v0.8.0 发布待办】",
+        "【Landdive (LDive) v0.8.1 发布待办】",
         "1. [OK] 多 LLM 视觉闭环 (Qwen / DeepSeek / Claude / Gemini)",
         "2. [OK] Windows UIA 控件感知 + Win32 Unicode 中文输入",
-        "3. [GO] 生成高清演示动画并发布到 GitHub Release",
+        "3. [GO] 换新 LDive 品牌 Logo 并发布到 GitHub Release",
     ]
     full_note_text = "\n".join(notepad_lines)
 
@@ -357,7 +358,7 @@ def build_demo_hero() -> None:
         # Left terminal reference window
         draw_rounded_box(d, (24, top_y, 286, bot_y), 12, fill=(17, 24, 39, 232), outline=(51, 65, 85, 195), width=1)
         draw_rounded_box(d, (24, top_y, 286, top_y + 32), 12, fill=(30, 41, 59, 248))
-        d.text((38, top_y + 8), "Windows 终端 · freefall --probe", font=font(FONT_CN_BOLD, 12), fill=(203, 213, 225, 255))
+        d.text((38, top_y + 8), "Windows 终端 · landdive --probe", font=font(FONT_CN_BOLD, 12), fill=(203, 213, 225, 255))
         term_lines = [
             ("os/arch   ", "windows/x86_64", (148, 163, 184)),
             ("overlay   ", "Win32 layered window", (56, 189, 248)),
@@ -712,10 +713,10 @@ def build_demo_providers() -> None:
         draw_rounded_box(d, (x0 + 4, y0 + 8, x1 + 4, y1 + 8), 16, fill=(0, 0, 0, 125))
         draw_rounded_box(d, (x0, y0, x1, y1), 16, fill=(18, 24, 38, 246), outline=(71, 85, 105, 200), width=2)
 
-        draw_rounded_box(d, (x0 + 22, y0 + 16, x0 + 54, y0 + 44), 10, fill=(14, 165, 233, 255))
-        d.text((x0 + 29, y0 + 20), "ff.", font=font(FONT_MONO_BOLD, 15), fill=(255, 255, 255, 255))
-        d.text((x0 + 66, y0 + 19), "Freefall Settings · 多大模型与 Windows 控制配置", font=font(FONT_CN_BOLD, 15), fill=(241, 245, 249, 255))
-        d.text((x1 - 196, y0 + 22), "自动保存至 %APPDATA%\\freefall", font=font(FONT_CN_REG, 11), fill=(148, 163, 184, 255))
+        ldive_hdr = Image.open(ROOT / "src" / "brand" / "mark.png").convert("RGBA").resize((34, 34), Image.Resampling.LANCZOS)
+        img.alpha_composite(ldive_hdr, (x0 + 20, y0 + 13))
+        d.text((x0 + 62, y0 + 19), "LDive · Landdive Settings · 多大模型与 Windows 控制配置", font=font(FONT_CN_BOLD, 15), fill=(241, 245, 249, 255))
+        d.text((x1 - 202, y0 + 22), "自动保存至 %APPDATA%\\landdive", font=font(FONT_CN_REG, 11), fill=(148, 163, 184, 255))
 
         tabs = ["Model / LLM", "General", "Audio & STT", "Wake", "Actions", "Diagnostics"]
         tx = x0 + 24

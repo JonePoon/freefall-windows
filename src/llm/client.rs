@@ -201,7 +201,7 @@ impl LlmClient {
                 if self.config.base_url.to_ascii_lowercase().contains("openrouter.ai") {
                     req = req
                         .header("HTTP-Referer", "https://freefall.local")
-                        .header("X-Title", "Freefall");
+                        .header("X-Title", "Landdive");
                 }
             }
             LlmProviderKind::Anthropic => {

@@ -26,17 +26,17 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Check formatting & Clippy
-        run: cargo clippy --bin freefall -- -D warnings
+        run: cargo clippy --bin landdive -- -D warnings
 
       - name: Run unit tests
         run: |
           cargo test --lib
-          cargo test --bin freefall
+          cargo test --bin landdive
 
       - name: Build Windows Release binary
-        run: cargo build --release --bin freefall
+        run: cargo build --release --bin landdive
 
       - name: Smoke test Release binary
         run: |
-          .\target\release\freefall.exe --version
-          .\target\release\freefall.exe --mode windows --probe
+          .\target\release\landdive.exe --version
+          .\target\release\landdive.exe --mode windows --probe

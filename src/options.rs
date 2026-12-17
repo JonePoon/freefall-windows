@@ -18,8 +18,8 @@ use crate::{
     llm::{AgentMode, LlmConfig, LlmProviderKind, SttConfig, config::find_preset},
 };
 
-pub const DEFAULT_WAKE_PHRASE: &str = "hey freefall";
-pub const DEFAULT_STOP_PHRASE: &str = "stop freefall";
+pub const DEFAULT_WAKE_PHRASE: &str = "hey landdive";
+pub const DEFAULT_STOP_PHRASE: &str = "stop landdive";
 pub const DEFAULT_WAKE_THRESHOLD: f32 = 0.25;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -217,9 +217,9 @@ pub enum BarTheme {
 
 #[derive(Clone, Debug, Parser)]
 #[command(
-    name = "freefall",
+    name = "landdive",
     version,
-    about = "Windows-native multi-LLM visual desktop agent & click-through ink client"
+    about = "Landdive (LDive) — Windows-native multi-LLM visual desktop agent & click-through ink client"
 )]
 pub struct Options {
     /// Check local tools, display session, and account access without starting a session.
@@ -1712,16 +1712,16 @@ mod tests {
             "--session-config",
             path.to_str().unwrap(),
             "--wake-phrase",
-            "hey freefall",
+            "hey landdive",
             "--stop-phrase",
-            "stop freefall",
+            "stop landdive",
             "--wake-threshold",
             "0.4",
         ]);
         cli_override.load_session_config()?;
         let overridden = cli_override.wake_config();
-        assert_eq!(overridden.start_phrases, vec!["hey freefall"]);
-        assert_eq!(overridden.stop_phrases, vec!["stop freefall"]);
+        assert_eq!(overridden.start_phrases, vec!["hey landdive"]);
+        assert_eq!(overridden.stop_phrases, vec!["stop landdive"]);
         assert!((overridden.threshold - 0.4).abs() < 1e-6);
         Ok(())
     }
@@ -1729,7 +1729,7 @@ mod tests {
     #[test]
     fn toml_config_supplies_all_defaults_and_cli_overrides_them() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let freefall_dir = dir.path().join("freefall");
+        let freefall_dir = dir.path().join("landdive");
         std::fs::create_dir_all(&freefall_dir)?;
         let json_path = freefall_dir.join("session.json");
         let toml_path = freefall_dir.join("config.toml");

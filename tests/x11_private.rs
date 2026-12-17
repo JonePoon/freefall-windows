@@ -2,7 +2,7 @@
 //! No host input. Start a disposable X server with its own cookie and empty home.
 use anyhow::{Result, ensure};
 use clap::Parser;
-use freefall::{backend::Backend, options::Options, protocol::Trace, session};
+use landdive::{backend::Backend, options::Options, protocol::Trace, session};
 use serde_json::json;
 use std::{env, process::Command, time::Duration};
 use x11rb::{
@@ -14,7 +14,7 @@ use x11rb::{
 #[test]
 fn private_x11_capture_input_and_layout_change() -> Result<()> {
     if env::var_os("FREEFALL_PRIVATE_X11").is_none() {
-        let Some(xvfb_run) = freefall::options::executable("xvfb-run") else {
+        let Some(xvfb_run) = landdive::options::executable("xvfb-run") else {
             eprintln!("Skipping X11 check, install Xvfb to exercise input");
             return Ok(());
         };

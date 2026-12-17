@@ -186,7 +186,7 @@ enum PulseStream {
 
 #[cfg(not(windows))]
 fn resolve_pulse_device(stream: PulseStream, requested: Option<&str>) -> Option<String> {
-    use freefall::audio_devices::{
+    use landdive::audio_devices::{
         ResolvedDevice, resolve_linux_input_device, resolve_linux_output_device,
     };
 
@@ -527,11 +527,11 @@ mod wasapi {
                         let (device, supported) = match kind {
                             CaptureStream::Microphone => {
                                 let (device, resolved) =
-                                    freefall::audio_devices::pick_cpal_input_device(
+                                    landdive::audio_devices::pick_cpal_input_device(
                                         &host,
                                         device_name.as_deref(),
                                     );
-                                if let freefall::audio_devices::ResolvedDevice::FallbackToDefault {
+                                if let landdive::audio_devices::ResolvedDevice::FallbackToDefault {
                                     requested,
                                 } = &resolved
                                 {
@@ -878,11 +878,11 @@ mod wasapi {
 
                     let open_stream = |generation: u64| -> Result<ActiveStream<cpal::Stream>, OpenFailure> {
                         let host = cpal::default_host();
-                        let (device, resolved) = freefall::audio_devices::pick_cpal_output_device(
+                        let (device, resolved) = landdive::audio_devices::pick_cpal_output_device(
                             &host,
                             device_name.as_deref(),
                         );
-                        if let freefall::audio_devices::ResolvedDevice::FallbackToDefault {
+                        if let landdive::audio_devices::ResolvedDevice::FallbackToDefault {
                             requested,
                         } = &resolved
                         {
@@ -2098,15 +2098,15 @@ while "$CAT" "$source.pcm"; do "$SLEEP" 0.095; done
                 .env("PATH", dir.path())
                 .env(
                     "CAT",
-                    freefall::options::executable("cat").context("missing cat")?,
+                    landdive::options::executable("cat").context("missing cat")?,
                 )
                 .env(
                     "RM",
-                    freefall::options::executable("rm").context("missing rm")?,
+                    landdive::options::executable("rm").context("missing rm")?,
                 )
                 .env(
                     "SLEEP",
-                    freefall::options::executable("sleep").context("missing sleep")?,
+                    landdive::options::executable("sleep").context("missing sleep")?,
                 )
                 .current_dir(dir.path())
                 .status()
@@ -2791,7 +2791,7 @@ esac
                 .env("PATH", dir.path())
                 .env(
                     "CAT",
-                    freefall::options::executable("cat").context("missing cat")?,
+                    landdive::options::executable("cat").context("missing cat")?,
                 )
                 .current_dir(dir.path())
                 .status()

@@ -133,7 +133,7 @@ pub fn build_system_prompt(
     };
 
     let mut prompt = format!(
-        "You are Freefall, a visual desktop agent controlling a {}x{} display.\n\
+        "You are Landdive (LDive), a visual desktop agent controlling a {}x{} display.\n\
          {platform_note}\n\
          {mode_rules}\n\
          {ink_note}\n\n\

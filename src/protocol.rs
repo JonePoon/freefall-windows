@@ -594,7 +594,7 @@ impl fmt::Display for ProbeReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(
             f,
-            "=== freefall Probe (local diagnostics and account checks, no WebRTC session) ==="
+            "=== Landdive (LDive) Probe (local diagnostics and account checks, no WebRTC session) ==="
         )?;
         for section in &self.sections {
             writeln!(f, "[{}]", section.title)?;
@@ -1713,7 +1713,7 @@ mod tests {
         assert_eq!(
             text,
             concat!(
-                "=== freefall Probe (local diagnostics and account checks, no WebRTC session) ===\n",
+                "=== Landdive (LDive) Probe (local diagnostics and account checks, no WebRTC session) ===\n",
                 "[System & Display]\n",
                 "  os/arch                     : linux/x86_64\n",
                 "  display_mode                : Hyprland (Wayland)\n",

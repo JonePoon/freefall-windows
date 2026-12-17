@@ -1,0 +1,46 @@
+#ifndef LANDDIVE_VERSION_MAJOR
+#define LANDDIVE_VERSION_MAJOR 0
+#endif
+#ifndef LANDDIVE_VERSION_MINOR
+#define LANDDIVE_VERSION_MINOR 8
+#endif
+#ifndef LANDDIVE_VERSION_PATCH
+#define LANDDIVE_VERSION_PATCH 1
+#endif
+#ifndef LANDDIVE_VERSION_STRING
+#define LANDDIVE_VERSION_STRING 0.8.1
+#endif
+
+#define LANDDIVE_STR_(x) #x
+#define LANDDIVE_STR(x) LANDDIVE_STR_(x)
+
+1 ICON "landdive.ico"
+
+1 VERSIONINFO
+FILEVERSION LANDDIVE_VERSION_MAJOR,LANDDIVE_VERSION_MINOR,LANDDIVE_VERSION_PATCH,0
+PRODUCTVERSION LANDDIVE_VERSION_MAJOR,LANDDIVE_VERSION_MINOR,LANDDIVE_VERSION_PATCH,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "Landdive (LDive)"
+            VALUE "FileDescription", "Landdive (LDive) - Windows Multi-LLM Visual Desktop Agent"
+            VALUE "FileVersion", LANDDIVE_STR(LANDDIVE_VERSION_STRING)
+            VALUE "InternalName", "landdive.exe"
+            VALUE "LegalCopyright", "MIT License"
+            VALUE "OriginalFilename", "landdive.exe"
+            VALUE "ProductName", "Landdive (LDive)"
+            VALUE "ProductVersion", LANDDIVE_STR(LANDDIVE_VERSION_STRING)
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

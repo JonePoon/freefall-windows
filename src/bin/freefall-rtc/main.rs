@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
-use freefall::frame::{
+use landdive::frame::{
     IncomingPacket, MAX_MEDIA_PACKET_SIZE, RawFrameRef, RawPixelFormat, classify_packet,
 };
 use jpeg_decoder::{Decoder, PixelFormat};
@@ -452,7 +452,7 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freefall::frame::{REPEAT_FRAME_MAGIC, VideoFrame};
+    use landdive::frame::{REPEAT_FRAME_MAGIC, VideoFrame};
     use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
 
     #[tokio::test]

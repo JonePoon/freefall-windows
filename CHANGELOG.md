@@ -1,5 +1,11 @@
 # 变更日志 (Changelog)
 
+## v0.8.1 (2026-12-17) — 品牌更名 Landdive 与全新 `LDive` Logo 发布
+
+- **项目全面更名为 `Landdive` (`landdive`)**：Crate / 二进制可执行文件更名为 `landdive.exe`，默认配置与状态目录迁至 `%APPDATA%\landdive\config.toml` 与 `%LOCALAPPDATA%\landdive`，Windows 托盘、悬浮条标题、单实例锁与 `--probe` 诊断标题同步更新。
+- **全新 `LDive` 视觉品牌系统 (`scripts/generate-brand.py`)**：重绘深海蓝-电光天青渐变俯冲图标与 **`LDive`** 徽章，覆盖明暗双主题 SVG/PNG Wordmark、悬浮条图标以及内嵌至 `landdive.exe` 的 7 分辨率 Windows `.ico` 图标（16px–256px）。
+- **演示动画与文档同步升级**：重新生成内嵌 `LDive` 徽章的 3 组高清 GIF 演示动画，更新全套中文技术文档与 GitHub 仓库 `JonePoon/landdive`。
+
 ## v0.8.0 (2026-12-17) — Windows 多 LLM 深度改造版
 
 ### 核心新增

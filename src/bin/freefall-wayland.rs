@@ -21,7 +21,7 @@ mod wayland {
 
     use anyhow::{Result, ensure};
     use clap::Parser;
-    use freefall::{WaylandOutputs, backend::OutputTransform};
+    use landdive::{WaylandOutputs, backend::OutputTransform};
     use serde::Deserialize;
     use wayland_client::{
         Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_dispatch, delegate_noop,

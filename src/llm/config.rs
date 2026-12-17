@@ -198,7 +198,7 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         kind: LlmProviderKind::OpenAiCompatible,
         base_url: "http://127.0.0.1:8000/v1",
         default_model: "gpt-4o-mini",
-        api_key_env: "FREEFALL_LLM_API_KEY",
+        api_key_env: "LANDDIVE_LLM_API_KEY",
         requires_key: false,
     },
     ProviderPreset {
