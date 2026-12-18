@@ -470,6 +470,25 @@ pub fn pair<'a>(
     trace: &'a Trace,
     capture: &Capture,
 ) -> (Session<'a>, mpsc::Receiver<StampedPacket>, Peer) {
+    pair_inner(opts, trace, capture, true)
+}
+
+/// Pair a session specifically for the native multi-LLM vision agent, guaranteeing that the legacy
+/// Skydive Codex parent planner is NEVER instantiated even if `[planner].enabled = true` is saved.
+pub fn pair_for_custom_llm<'a>(
+    opts: &'a Options,
+    trace: &'a Trace,
+    capture: &Capture,
+) -> (Session<'a>, mpsc::Receiver<StampedPacket>, Peer) {
+    pair_inner(opts, trace, capture, false)
+}
+
+fn pair_inner<'a>(
+    opts: &'a Options,
+    trace: &'a Trace,
+    capture: &Capture,
+    allow_skydive_planner: bool,
+) -> (Session<'a>, mpsc::Receiver<StampedPacket>, Peer) {
     let (send, events) = mpsc::channel(128);
     let (outgoing, receive) = mpsc::channel(8);
     let (ready, connected) = watch::channel(false);
@@ -492,7 +511,10 @@ pub fn pair<'a>(
         confirm_timeout: DEFAULT_CONFIRM_TIMEOUT,
         disconnected: AtomicBool::new(false),
         observer: None,
-        planner: Planner::new(opts).map(Box::new),
+        planner: allow_skydive_planner
+            .then(|| Planner::new(opts))
+            .flatten()
+            .map(Box::new),
     };
     (
         session,
@@ -539,6 +561,11 @@ impl Session<'_> {
     pub fn with_observer(mut self, observer: mpsc::UnboundedSender<SessionEvent>) -> Self {
         self.observer = Some(observer);
         self
+    }
+
+    /// Returns `true` when the legacy Skydive Codex parent planner is attached to this session.
+    pub fn has_planner(&self) -> bool {
+        self.planner.is_some()
     }
 
     #[cfg(test)]

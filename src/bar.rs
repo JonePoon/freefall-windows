@@ -1712,12 +1712,12 @@ impl BarState {
 
     pub fn windows_monitor_chip_label(&self) -> String {
         match &self.monitors {
-            Monitors::Focused | Monitors::Primary => "Monitor: Primary".to_owned(),
+            Monitors::Focused | Monitors::Primary => "屏幕: 主屏".to_owned(),
             Monitors::All => {
                 if self.windows_monitors.len() >= 2 {
-                    format!("Monitors: All ({})", self.windows_monitors.len())
+                    format!("屏幕: 全部 ({})", self.windows_monitors.len())
                 } else {
-                    "Monitors: All".to_owned()
+                    "屏幕: 全部".to_owned()
                 }
             }
             Monitors::Select(sel) => {
@@ -1726,9 +1726,9 @@ impl BarState {
                     .iter()
                     .find(|info| self.windows_monitor_matches(info))
                 {
-                    format!("Monitor: #{} {}", info.index, info.short_device_name())
+                    format!("屏幕: #{} {}", info.index, info.short_device_name())
                 } else {
-                    format!("Monitor: {sel}")
+                    format!("屏幕: {sel}")
                 }
             }
         }
@@ -1736,7 +1736,7 @@ impl BarState {
 
     pub fn windows_monitor_hint(&self) -> String {
         if self.windows_monitors.is_empty() {
-            "Click to switch between Primary and All monitors for the next Connect (configure specific displays in Settings)".to_owned()
+            "点击在「主屏」与「全部屏幕」间切换（下次连接生效）".to_owned()
         } else {
             let list = self
                 .windows_monitors
@@ -1744,9 +1744,7 @@ impl BarState {
                 .map(WindowsMonitorInfo::summary)
                 .collect::<Vec<_>>()
                 .join("\n");
-            format!(
-                "Click to cycle Windows display target for the next Connect.\nAvailable displays:\n{list}"
-            )
+            format!("点击循环切换 Windows 捕获显示器：\n{list}")
         }
     }
 
@@ -3222,6 +3220,7 @@ fn spawn_driver(
                             }
                         }
                         BarAction::ApplyConfig(cfg) => {
+                            let prev_llm = base_opts.llm_config();
                             let prev_text_only = base_opts.planner_text_only();
                             let prev_overlay =
                                 base_opts.overlay() && base_opts.mode != Mode::Android;
@@ -3250,6 +3249,39 @@ fn spawn_driver(
                                 }
                             }
                             base_opts.apply_config(&cfg);
+                            let new_llm = base_opts.llm_config();
+                            if active.is_some() && prev_llm != new_llm {
+                                let had_mic = active.as_ref().is_some_and(|s| s.has_mic);
+                                stop_active(&mut active).await;
+                                if new_llm.is_ready() || new_llm.is_skydive() {
+                                    emit_session(
+                                        &events,
+                                        &repaint,
+                                        SessionEvent::Log(format!(
+                                            "模型配置已更新，自动热切换至 {}",
+                                            new_llm.display_label()
+                                        )),
+                                    );
+                                    let session_opts =
+                                        prefs.session_options(&base_opts, None, had_mic);
+                                    active = start_session(
+                                        session_opts,
+                                        &trace,
+                                        &events,
+                                        &repaint,
+                                        &state_tx,
+                                    );
+                                } else {
+                                    emit_session(
+                                        &events,
+                                        &repaint,
+                                        SessionEvent::Status {
+                                            text: "模型配置已修改但尚未就绪，已停止旧会话，请补全地址/密钥后点击连接".into(),
+                                            tone: Tone::Warning,
+                                        },
+                                    );
+                                }
+                            }
                             #[cfg(target_os = "linux")]
                             if old_typewriter != base_opts.typewriter_enabled()
                                 && detected_compositor(base_opts.mode).uses_wayland_layer_shell()
@@ -3949,13 +3981,16 @@ impl BarApp {
             }
         }
 
-        let mic = mic_button(ui, &p, &self.state, self.mic_smoother.value());
-        if mic.clicked()
-            && let Some(action) = self.state.toggle_mic()
-        {
-            self.dispatch(action);
+        if !self.state.uses_custom_llm() {
+            let mic = mic_button(ui, &p, &self.state, self.mic_smoother.value());
+            if mic.clicked()
+                && let Some(action) = self.state.toggle_mic()
+            {
+                self.dispatch(action);
+            }
+            return mic.rect.left();
         }
-        mic.rect.left()
+        session.rect.left()
     }
 
     fn prompt_field(
@@ -4723,31 +4758,6 @@ impl BarApp {
 
             let mut prefs_changed = false;
             if uses_custom_llm {
-                let llm_ready = active_llm.is_ready();
-                let model_chip = truncate_chars(&active_llm.display_label(), 22);
-                let model_tint = if llm_ready {
-                    p.accent_tint()
-                } else {
-                    p.warning_tint()
-                };
-                if button(
-                    ui,
-                    &model_chip,
-                    model_tint,
-                    Lead::Dot { filled: llm_ready },
-                    true,
-                    ButtonSpec::CHIP,
-                )
-                .on_hover_text(format!(
-                    "当前模型：{}（点击直达 Model / LLM 设置）",
-                    active_llm.display_label()
-                ))
-                .clicked()
-                {
-                    self.state.settings.tab = SettingsTab::Llm;
-                    self.set_pane(ctx, Some(BarPane::Settings));
-                }
-
                 let mode_label = format!("模式: {}", active_llm.agent_mode.short_label());
                 let mode_tint = match active_llm.agent_mode {
                     AgentMode::Drive => p.accent_tint(),
@@ -4759,11 +4769,11 @@ impl BarApp {
                     &mode_label,
                     mode_tint,
                     Lead::None,
-                    !session_running,
+                    true,
                     ButtonSpec::CHIP,
                 )
                 .on_hover_text(
-                    "快速切换模式：Drive（自动操控）→ Guide（仅屏幕标注）→ Dry-run（演练预览）",
+                    "快速切换模式：Drive（自动操控）> Guide（仅屏幕标注）> Dry-run（演练预览），保存后立即生效",
                 )
                 .clicked()
                 {
@@ -4956,20 +4966,24 @@ impl BarApp {
                 self.toggle_pane(ctx, BarPane::Context);
             }
 
-            let log_label = format!("日志 ({})", self.state.logs.len());
-            for (pane, label, hint) in [
-                (
+            let log_label = format!("运行日志 ({})", self.state.logs.len());
+            let show_planner =
+                !uses_custom_llm || self.state.base_opts.planner_enabled() || cfg!(test);
+            let mut pane_buttons: Vec<(BarPane, &str, &str)> = Vec::with_capacity(3);
+            if show_planner {
+                pane_buttons.push((
                     BarPane::Planner,
                     "规划器",
-                    "查看规划器进度汇报并调整复盘间隔",
-                ),
-                (BarPane::Log, log_label.as_str(), "打开当前会话日志"),
-                (
-                    BarPane::Settings,
-                    "设置",
-                    "配置大模型、免费语音输入/播报与系统默认参数",
-                ),
-            ] {
+                    "查看 Skydive 规划器进度汇报并调整复盘间隔",
+                ));
+            }
+            pane_buttons.push((BarPane::Log, log_label.as_str(), "查看执行过程与报错日志"));
+            pane_buttons.push((
+                BarPane::Settings,
+                "设置",
+                "配置大模型、免费语音输入/播报与常规选项",
+            ));
+            for (pane, label, hint) in pane_buttons {
                 let open = self.state.pane == Some(pane);
                 let tint =
                     if open || (pane == BarPane::Planner && self.state.planner_status.is_some()) {
@@ -5329,19 +5343,32 @@ impl BarApp {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
 
-                // Tab bar + Reload + Save status
+                // Tab bar + Reload + Save status (simplified 4-tab layout for custom LLM mode)
                 ui.horizontal_wrapped(|ui| {
+                    let is_skydive = self.state.settings.llm.is_skydive();
                     let actions_label = format!("快捷动作 ({})", self.state.settings.actions.len());
-                    let tabs = [
-                        (SettingsTab::Llm, "模型与大脑"),
-                        (SettingsTab::General, "通用"),
-                        (SettingsTab::Account, "账号"),
-                        (SettingsTab::Audio, "语音与播报"),
-                        (SettingsTab::Wake, "唤醒词"),
-                        (SettingsTab::Actions, actions_label.as_str()),
-                        (SettingsTab::Planner, "规划器"),
-                        (SettingsTab::Diagnostics, "诊断"),
-                    ];
+                    let tabs: Vec<(SettingsTab, &str)> = if is_skydive {
+                        vec![
+                            (SettingsTab::Llm, "模型配置"),
+                            (SettingsTab::Account, "账号"),
+                            (SettingsTab::Audio, "语音与播报"),
+                            (SettingsTab::General, "常规设置"),
+                            (SettingsTab::Wake, "唤醒词"),
+                            (SettingsTab::Actions, actions_label.as_str()),
+                            (SettingsTab::Planner, "规划器"),
+                            (SettingsTab::Diagnostics, "诊断"),
+                        ]
+                    } else {
+                        vec![
+                            (SettingsTab::Llm, "模型配置"),
+                            (SettingsTab::Audio, "语音与播报"),
+                            (SettingsTab::General, "常规设置"),
+                            (SettingsTab::Diagnostics, "诊断"),
+                        ]
+                    };
+                    if !tabs.iter().any(|(t, _)| *t == self.state.settings.tab) {
+                        self.state.settings.tab = SettingsTab::Llm;
+                    }
                     for (tab, label) in tabs {
                         let active = self.state.settings.tab == tab;
                         let tint = if active {
@@ -5816,7 +5843,7 @@ impl BarApp {
                 LlmTestState::Ok(msg) => {
                     ui.add(
                         egui::Label::new(
-                            RichText::new(format!("✓ {msg}")).size(11.5).color(p.ok),
+                            RichText::new(format!("[OK] {msg}")).size(11.5).color(p.ok),
                         )
                         .wrap(),
                     );
@@ -5824,7 +5851,7 @@ impl BarApp {
                 LlmTestState::Err(err) => {
                     ui.add(
                         egui::Label::new(
-                            RichText::new(format!("✗ {err}"))
+                            RichText::new(format!("[失败] {err}"))
                                 .size(11.5)
                                 .color(p.red_text),
                         )
@@ -6082,7 +6109,7 @@ impl BarApp {
                     });
 
                     let (g_status, g_color) = if g.is_ready() {
-                        ("✓ 定位器已就绪", p.ok)
+                        ("[OK] 定位器已就绪", p.ok)
                     } else if g.base_url.trim().is_empty() || g.model.trim().is_empty() {
                         ("请补全 Base URL 与 Model", p.amber)
                     } else {
@@ -6189,10 +6216,10 @@ impl BarApp {
         let is_windows_mode = self.state.base_opts.mode == Mode::Windows;
         let windows_monitors = self.state.windows_monitors.clone();
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Bar").size(12.0).color(p.muted));
+            ui.label(RichText::new("控制条").size(12.0).color(p.muted));
             if let Some(on_top) = &mut self.keep_on_top
-                && toggle_chip(ui, p, on_top, "Keep on top", true, false)
-                    .on_hover_text("Keep the bar above other windows until you quit")
+                && toggle_chip(ui, p, on_top, "始终置顶", true, false)
+                    .on_hover_text("让悬浮控制条始终浮在其他窗口上方")
                     .clicked()
             {
                 let level = if *on_top {
@@ -6210,13 +6237,13 @@ impl BarApp {
                 p.disabled(p.off_tint())
             };
             let save_hint = if can_save {
-                "Remember the current monitor selection, Mic, Wake and Overlay for future runs"
+                "记住当前屏幕选择、唤醒词与透明画布开关作为默认项"
             } else {
-                "Disconnect before saving the current bar controls"
+                "请先停止当前会话再保存默认布局"
             };
             if button(
                 ui,
-                "Save bar defaults",
+                "保存当前默认",
                 save_tint,
                 Lead::None,
                 can_save,
@@ -6233,8 +6260,8 @@ impl BarApp {
 
         // Theme + Reasoning effort
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Theme").size(12.0).color(p.muted));
-            for (theme, label) in [(BarTheme::Light, "Light"), (BarTheme::Dark, "Dark")] {
+            ui.label(RichText::new("界面主题").size(12.0).color(p.muted));
+            for (theme, label) in [(BarTheme::Light, "浅色"), (BarTheme::Dark, "深色")] {
                 let tint = if s.bar_theme == theme {
                     p.accent_tint()
                 } else {
@@ -6248,26 +6275,28 @@ impl BarApp {
                 }
             }
 
-            ui.add_space(10.0);
-            ui.label(RichText::new("Reasoning").size(12.0).color(p.muted));
-            for &effort in REASONING_EFFORTS {
-                let tint = if s.reasoning_effort == effort {
-                    p.accent_tint()
-                } else {
-                    p.off_tint()
-                };
-                if button(ui, effort, tint, Lead::None, true, ButtonSpec::CHIP).clicked()
-                    && s.reasoning_effort != effort
-                {
-                    s.reasoning_effort = effort.to_owned();
-                    *save_immediate = true;
+            if s.llm.is_skydive() {
+                ui.add_space(10.0);
+                ui.label(RichText::new("推理深度").size(12.0).color(p.muted));
+                for &effort in REASONING_EFFORTS {
+                    let tint = if s.reasoning_effort == effort {
+                        p.accent_tint()
+                    } else {
+                        p.off_tint()
+                    };
+                    if button(ui, effort, tint, Lead::None, true, ButtonSpec::CHIP).clicked()
+                        && s.reasoning_effort != effort
+                    {
+                        s.reasoning_effort = effort.to_owned();
+                        *save_immediate = true;
+                    }
                 }
             }
         });
 
         // FPS + Timeout
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Capture FPS").size(12.0).color(p.muted));
+            ui.label(RichText::new("截屏帧率").size(12.0).color(p.muted));
             let fps_resp = ui.add(
                 egui::Slider::new(&mut s.fps, 1.0..=30.0)
                     .step_by(0.5)
@@ -6281,15 +6310,15 @@ impl BarApp {
             }
 
             ui.add_space(10.0);
-            ui.label(RichText::new("Timeout (s)").size(12.0).color(p.muted));
+            ui.label(RichText::new("会话超时(秒)").size(12.0).color(p.muted));
             let timeout_resp = ui
                 .add_sized(
                     Vec2::new(86.0, 24.0),
                     TextEdit::singleline(&mut s.timeout_text)
                         .font(FontId::proportional(12.5))
-                        .hint_text(RichText::new("Unlimited").color(p.faint)),
+                        .hint_text(RichText::new("不限时").color(p.faint)),
                 )
-                .on_hover_text("Optional session limit in seconds; leave blank for unlimited");
+                .on_hover_text("可选的单次会话最长秒数，留空表示不限时");
             if timeout_resp.changed() {
                 *mark_debounced = true;
             }
@@ -6300,23 +6329,21 @@ impl BarApp {
 
         // Defaults row
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Defaults").size(12.0).color(p.muted));
-            if toggle_chip(ui, p, &mut s.auto_connect, "Auto-connect", true, false)
-                .on_hover_text("Connect immediately when the control bar opens")
+            ui.label(RichText::new("默认选项").size(12.0).color(p.muted));
+            if toggle_chip(ui, p, &mut s.auto_connect, "启动即连接", true, false)
+                .on_hover_text("打开软件时自动连接当前已就绪的大模型")
                 .clicked()
             {
                 *save_immediate = true;
             }
-            if toggle_chip(ui, p, &mut s.overlay, "Overlay", true, false)
-                .on_hover_text("Enable click-through desktop ink overlay by default")
+            if toggle_chip(ui, p, &mut s.overlay, "透明画布", true, false)
+                .on_hover_text("默认启用点击穿透桌面透明标注画布")
                 .clicked()
             {
                 *save_immediate = true;
             }
-            if toggle_chip(ui, p, &mut s.close_to_tray, "Close to tray", true, false)
-                .on_hover_text(
-                    "Hide the bar to the system tray instead of quitting when closing (useful with wake-word listening)",
-                )
+            if toggle_chip(ui, p, &mut s.close_to_tray, "关闭到托盘", true, false)
+                .on_hover_text("点击关闭按钮时最小化到系统托盘而不直接退出")
                 .clicked()
             {
                 *save_immediate = true;
@@ -6447,7 +6474,7 @@ impl BarApp {
 
         if cfg!(windows) || is_windows_mode {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Windows monitors").size(12.0).color(p.muted));
+                ui.label(RichText::new("捕获显示器").size(12.0).color(p.muted));
                 let primary_active = s.monitors.is_primary_or_focused();
                 let primary_tint = if primary_active {
                     p.accent_tint()
@@ -6456,13 +6483,13 @@ impl BarApp {
                 };
                 if button(
                     ui,
-                    "primary",
+                    "主屏",
                     primary_tint,
                     Lead::None,
                     true,
                     ButtonSpec::CHIP,
                 )
-                .on_hover_text("Share the primary Windows monitor")
+                .on_hover_text("仅捕获 Windows 主显示器")
                 .clicked()
                     && !primary_active
                 {
@@ -6476,9 +6503,9 @@ impl BarApp {
                 } else {
                     p.off_tint()
                 };
-                if button(ui, "all", all_tint, Lead::None, true, ButtonSpec::CHIP)
+                if button(ui, "全部屏幕", all_tint, Lead::None, true, ButtonSpec::CHIP)
                     .on_hover_text(
-                        "Share every active Windows monitor as one image in its physical layout",
+                        "按物理位置拼接所有已连接的 Windows 显示器",
                     )
                     .clicked()
                     && !all_active
@@ -6524,13 +6551,13 @@ impl BarApp {
 
                 if button(
                     ui,
-                    "Refresh",
+                    "刷新",
                     p.ghost_tint(),
                     Lead::None,
                     true,
                     ButtonSpec::GHOST,
                 )
-                .on_hover_text("Re-enumerate connected Windows displays")
+                .on_hover_text("重新扫描已连接的 Windows 显示器")
                 .clicked()
                 {
                     *trigger_refresh_monitors = true;
@@ -6542,7 +6569,7 @@ impl BarApp {
 
         // Default session context
         ui.label(
-            RichText::new("Default session context")
+            RichText::new("默认附加提示词（每次任务自动附带）")
                 .size(12.0)
                 .color(p.muted),
         );
@@ -6840,7 +6867,7 @@ impl BarApp {
                 if s.stt.backend == SttBackendKind::WindowsNative {
                     ui.label(
                         RichText::new(
-                            "✓ 使用微软系统内置离线语音识别（免 API Key，点主界面「语音」按钮即可说话）",
+                            "[OK] 使用微软系统内置离线语音识别（免 API Key，点主界面「语音」按钮即可说话）",
                         )
                         .size(11.5)
                         .color(p.ok),
@@ -6997,7 +7024,7 @@ impl BarApp {
                         }
                         let stt_ready = s.stt.is_ready() || s.stt.resolve_api_key(&s.llm).is_some();
                         let (status_txt, status_col) = if stt_ready {
-                            ("✓ 语音转文字已就绪", p.ok)
+                            ("[OK] 语音转文字已就绪", p.ok)
                         } else {
                             ("请填写 API Key 或切换免费离线预设", p.amber)
                         };
@@ -7429,11 +7456,11 @@ impl BarApp {
 
         ui.horizontal(|ui| {
             let (run_label, run_tint, run_lead) = if running {
-                ("Checking…", p.warning_tint(), Lead::Spinner)
+                ("体检中…", p.warning_tint(), Lead::Spinner)
             } else if has_report {
-                ("Refresh", p.primary_tint(), Lead::None)
+                ("重新体检", p.primary_tint(), Lead::None)
             } else {
-                ("Run check", p.primary_tint(), Lead::None)
+                ("运行体检", p.primary_tint(), Lead::None)
             };
             if button(
                 ui,
@@ -7443,22 +7470,20 @@ impl BarApp {
                 !running,
                 ButtonSpec::CHIP,
             )
-            .on_hover_text(
-                "Run local diagnostics and ChatGPT/Skydive account checks (no WebRTC session)",
-            )
+            .on_hover_text("检查显示器、透明画布、大模型与语音配置状态（密钥全程脱敏）")
             .clicked()
             {
                 run_clicked = true;
             }
 
-            let copy_label = if copied { "Copied" } else { "Copy diagnostics" };
+            let copy_label = if copied { "已复制" } else { "复制报告" };
             let copy_tint = if copied {
                 p.ok_tint()
             } else {
                 p.secondary_tint()
             };
             if action_button(ui, p, copy_label, copy_tint, has_report, ButtonSpec::CHIP)
-                .on_hover_text("Copy redacted diagnostics report for bug reports")
+                .on_hover_text("复制已脱敏的诊断报告用于问题排查")
                 .clicked()
             {
                 copy_clicked = true;
@@ -7467,9 +7492,9 @@ impl BarApp {
             if has_report {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let details_label = if self.state.diagnostics.show_details {
-                        "Hide details"
+                        "收起详情"
                     } else {
-                        "All details"
+                        "全部详情"
                     };
                     if button(
                         ui,
@@ -7993,7 +8018,14 @@ fn button_raw(
                 on,
                 level,
                 meter_color,
-            } => paint_mic(painter, rect.center(), tint.text, on, level, meter_color),
+            } => {
+                let mic_center = if label.is_empty() {
+                    rect.center()
+                } else {
+                    center
+                };
+                paint_mic(painter, mic_center, tint.text, on, level, meter_color);
+            }
             Lead::Eye { visible } => {
                 let eye_center = if label.is_empty() {
                     rect.center()
@@ -10024,7 +10056,7 @@ mod tests {
         let mut opts = Options::parse_from(["freefall", "--mode", "windows", "--bar"]);
         opts.load_session_config_in(Some(dir.path()))?;
         let mut state = BarState::new(opts);
-        assert_eq!(state.windows_monitor_chip_label(), "Monitor: Primary");
+        assert_eq!(state.windows_monitor_chip_label(), "屏幕: 主屏");
 
         state.apply_bar_event(BarEvent::WindowsMonitors(vec![
             WindowsMonitorInfo {
@@ -10050,11 +10082,11 @@ mod tests {
         // Cycle: Primary -> DISPLAY1 -> DISPLAY2 -> All -> Primary.
         let _ = state.cycle_windows_monitor();
         assert_eq!(state.monitors, Monitors::Select("DISPLAY1".into()));
-        assert_eq!(state.windows_monitor_chip_label(), "Monitor: #1 DISPLAY1");
+        assert_eq!(state.windows_monitor_chip_label(), "屏幕: #1 DISPLAY1");
 
         let _ = state.cycle_windows_monitor();
         assert_eq!(state.monitors, Monitors::Select("DISPLAY2".into()));
-        assert_eq!(state.windows_monitor_chip_label(), "Monitor: #2 DISPLAY2");
+        assert_eq!(state.windows_monitor_chip_label(), "屏幕: #2 DISPLAY2");
         assert_eq!(
             state.session_options(None).monitors(),
             Monitors::Select("DISPLAY2".into())
@@ -10062,7 +10094,7 @@ mod tests {
 
         let _ = state.cycle_windows_monitor();
         assert_eq!(state.monitors, Monitors::All);
-        assert_eq!(state.windows_monitor_chip_label(), "Monitors: All (2)");
+        assert_eq!(state.windows_monitor_chip_label(), "屏幕: 全部 (2)");
 
         let _ = state.cycle_windows_monitor();
         assert_eq!(state.monitors, Monitors::Primary);

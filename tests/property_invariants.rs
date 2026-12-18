@@ -417,3 +417,61 @@ fn property_uia_element_action_resolves_exact_center_or_errors_cleanly() {
     grounder.validate().expect("default local Ollama grounder must validate");
     assert!(grounder.is_ready());
 }
+
+/// Property 12 (v0.9.1 bug regression): Windows Start Menu shortcut discovery finds real apps
+/// like QQ / 微信 / Steam while strictly excluding uninstallers (`卸载微信.lnk`, `Uninstall Steam.lnk`).
+#[test]
+fn property_win_open_discovers_installed_shortcuts_and_excludes_uninstallers() {
+    use landdive::backend::win_open::search_shortcuts_in;
+    let tmp = tempfile::tempdir().unwrap();
+    let tencent_dir = tmp.path().join("腾讯软件").join("QQ");
+    let wechat_dir = tmp.path().join("微信");
+    std::fs::create_dir_all(&tencent_dir).unwrap();
+    std::fs::create_dir_all(&wechat_dir).unwrap();
+    let qq_lnk = tencent_dir.join("QQ.lnk");
+    let wechat_lnk = wechat_dir.join("微信.lnk");
+    let uninstall_wechat = wechat_dir.join("卸载微信.lnk");
+    std::fs::write(&qq_lnk, b"").unwrap();
+    std::fs::write(&wechat_lnk, b"").unwrap();
+    std::fs::write(&uninstall_wechat, b"").unwrap();
+
+    let dirs = vec![tmp.path().to_path_buf()];
+    assert_eq!(search_shortcuts_in(&dirs, "QQ"), Some(qq_lnk.clone()));
+    assert_eq!(search_shortcuts_in(&dirs, "腾讯QQ"), Some(qq_lnk));
+    assert_eq!(search_shortcuts_in(&dirs, "微信"), Some(wechat_lnk.clone()));
+    assert_eq!(search_shortcuts_in(&dirs, "WeChat"), Some(wechat_lnk));
+    assert_eq!(search_shortcuts_in(&dirs, "卸载微信"), None);
+}
+
+/// Property 13 (v0.9.1 bug regression): Custom LLM sessions must NEVER activate the legacy
+/// Skydive Codex parent planner even when `[planner].enabled = true` is persisted in config.toml.
+#[test]
+fn property_custom_llm_never_activates_skydive_planner() {
+    use clap::Parser;
+    use landdive::{
+        backend::{Backend, Capture},
+        options::Options,
+        protocol::Trace,
+        session,
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let opts = Options::parse_from(["landdive", "--bar", "--planner"]);
+        assert!(opts.uses_custom_llm());
+        let backend = Backend::open(&opts).await.unwrap();
+        let trace = Trace::default();
+        let capture: Capture = backend.capture.clone();
+        let (sess, _events, _peer) = session::pair_for_custom_llm(&opts, &trace, &capture);
+        assert!(
+            !sess.has_planner(),
+            "Skydive Codex planner must be disabled for custom LLM sessions"
+        );
+        // Ensure legacy Skydive pair() still allows planner activation when requested.
+        let (skydive_sess, _e2, _p2) = session::pair(&opts, &trace, &capture);
+        assert!(skydive_sess.has_planner());
+    });
+}

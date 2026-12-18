@@ -83,7 +83,7 @@ pub async fn run(opts: &Options, mut backend: Backend, trace: Trace) -> Result<(
         }
     };
 
-    let (session, events, peer) = session::pair(opts, &trace, &backend.capture);
+    let (session, events, peer) = session::pair_for_custom_llm(opts, &trace, &backend.capture);
     let capture = backend.capture.clone();
     let screen = backend.screen;
     let capture_origin = backend.capture_origin();
@@ -209,7 +209,7 @@ pub async fn run_controlled(
         }
     };
 
-    let (session, events, peer) = session::pair(opts, &trace, &backend.capture);
+    let (session, events, peer) = session::pair_for_custom_llm(opts, &trace, &backend.capture);
     let session = session.with_observer(observer.clone());
     let capture = backend.capture.clone();
     let screen = backend.screen;
@@ -431,6 +431,7 @@ impl AgentDriver {
 
         let mut pending_goal = self.initial_prompt.clone();
         let mut goal_counter: u64 = 0;
+        let mut preserve_last_status = false;
 
         loop {
             let goal = match pending_goal.take() {
@@ -439,21 +440,24 @@ impl AgentDriver {
                     if !self.stay_connected {
                         break;
                     }
-                    Self::send_status(
-                        &incoming,
-                        &format!(
-                            "Ready · {} ({})",
-                            self.llm_cfg.model.trim(),
-                            self.llm_cfg.agent_mode.short_label()
-                        ),
-                    )
-                    .await;
+                    if !preserve_last_status {
+                        Self::send_status(
+                            &incoming,
+                            &format!(
+                                "就绪 · {} ({})",
+                                self.llm_cfg.model.trim(),
+                                self.llm_cfg.agent_mode.short_label()
+                            ),
+                        )
+                        .await;
+                    }
                     match goal_rx.recv().await {
                         Some(g) => g,
                         None => break,
                     }
                 }
             };
+            preserve_last_status = false;
 
             goal_counter += 1;
             self.emit_log(format!("Goal #{goal_counter}: {goal}"));
@@ -523,6 +527,7 @@ impl AgentDriver {
                 }
                 GoalOutcome::ChannelClosed => break,
                 GoalOutcome::Finished(Ok(())) => {
+                    preserve_last_status = true;
                     if !self.stay_connected {
                         sleep(Duration::from_millis(120)).await;
                         let _ = Self::send_dc_recv(
@@ -534,14 +539,15 @@ impl AgentDriver {
                     }
                 }
                 GoalOutcome::Finished(Err(err)) => {
+                    preserve_last_status = true;
                     let secret = self.llm_cfg.resolve_api_key();
                     let clean = redact_secret(&format!("{err:#}"), secret.as_deref());
                     eprintln!("[LLM ERROR] {clean}");
-                    self.emit_log(format!("Error: {clean}"));
-                    Self::send_status(&incoming, &format!("Error: {clean}")).await;
+                    self.emit_log(format!("执行失败: {clean}"));
+                    Self::send_status(&incoming, &format!("执行失败: {clean}")).await;
                     if let Some(obs) = &self.observer {
                         let _ = obs.send(SessionEvent::Status {
-                            text: clean.clone(),
+                            text: format!("执行失败: {clean}"),
                             tone: Tone::Error,
                         });
                     }

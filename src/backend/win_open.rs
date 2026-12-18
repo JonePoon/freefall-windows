@@ -1,6 +1,9 @@
 //! Safe Windows application, folder, and URL launcher for `computer.open`.
 
-use std::{env, path::PathBuf};
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Result, bail, ensure};
 
@@ -46,7 +49,213 @@ pub fn resolve_alias(target: &str) -> String {
         "文档" | "我的文档" | "documents" => user_folder("Documents"),
         "下载" | "downloads" => user_folder("Downloads"),
         "图片" | "pictures" => user_folder("Pictures"),
-        _ => trimmed.to_owned(),
+        _ => discover_installed_app(trimmed).unwrap_or_else(|| trimmed.to_owned()),
+    }
+}
+
+/// Returns `true` when `target` matches a built-in Windows alias or a discoverable local
+/// Start Menu / Desktop shortcut (`.lnk`), allowing zero-model 1ms launch for apps like QQ/WeChat.
+pub fn can_resolve_app(target: &str) -> bool {
+    let trimmed = target.trim();
+    if trimmed.is_empty() || validate_target(trimmed).is_err() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let is_builtin = matches!(
+        lower.as_str(),
+        "记事本"
+            | "notepad"
+            | "计算器"
+            | "calc"
+            | "calculator"
+            | "画图"
+            | "mspaint"
+            | "paint"
+            | "资源管理器"
+            | "文件管理器"
+            | "explorer"
+            | "file explorer"
+            | "设置"
+            | "系统设置"
+            | "settings"
+            | "windows settings"
+            | "任务管理器"
+            | "taskmgr"
+            | "task manager"
+            | "终端"
+            | "terminal"
+            | "wt"
+            | "windows terminal"
+            | "edge"
+            | "微软浏览器"
+            | "msedge"
+            | "microsoft edge"
+            | "chrome"
+            | "谷歌浏览器"
+            | "google chrome"
+            | "vscode"
+            | "vs code"
+            | "code"
+            | "桌面"
+            | "desktop"
+            | "文档"
+            | "我的文档"
+            | "documents"
+            | "下载"
+            | "downloads"
+            | "图片"
+            | "pictures"
+    );
+    is_builtin || discover_installed_app(trimmed).is_some()
+}
+
+/// Search standard Windows Start Menu and Desktop folders for a matching `.lnk` shortcut.
+pub fn discover_installed_app(query: &str) -> Option<String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() || trimmed.contains(['\\', '/', ':']) {
+        return None;
+    }
+    let dirs = shortcut_search_dirs();
+    search_shortcuts_in(&dirs, trimmed).map(|p| p.to_string_lossy().into_owned())
+}
+
+fn shortcut_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(pd) = env::var_os("ProgramData") {
+        dirs.push(
+            PathBuf::from(pd)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs"),
+        );
+    }
+    if let Some(ad) = env::var_os("APPDATA") {
+        dirs.push(
+            PathBuf::from(ad)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs"),
+        );
+    }
+    if let Some(up) = env::var_os("USERPROFILE") {
+        dirs.push(PathBuf::from(up).join("Desktop"));
+    }
+    if let Some(pub_dir) = env::var_os("PUBLIC") {
+        dirs.push(PathBuf::from(pub_dir).join("Desktop"));
+    }
+    dirs
+}
+
+fn app_query_variants(query: &str) -> Vec<String> {
+    let q = query.trim().to_ascii_lowercase();
+    let mut variants = vec![q.clone()];
+    let extras: &[&str] = match q.as_str() {
+        "qq" | "腾讯qq" | "qqnt" => &["qq", "腾讯qq", "qqnt"],
+        "微信" | "wechat" | "weixin" => &["微信", "wechat", "weixin"],
+        "企业微信" | "wecom" | "wxwork" => &["企业微信", "wecom", "wxwork"],
+        "钉钉" | "dingtalk" => &["钉钉", "dingtalk"],
+        "飞书" | "feishu" | "lark" => &["飞书", "feishu", "lark"],
+        "wps" | "wps office" => &["wps office", "wps"],
+        "网易云" | "网易云音乐" | "cloudmusic" => &["网易云音乐", "网易云", "cloudmusic"],
+        "剪映" | "剪映专业版" | "jianying" => &["剪映专业版", "剪映", "jianyingpro"],
+        "steam" => &["steam"],
+        "金铲铲" | "金铲铲之战" => &["金铲铲之战", "金铲铲"],
+        "英雄联盟" | "lol" => &["英雄联盟", "wegame", "lol"],
+        "wegame" => &["wegame"],
+        "chrome" | "谷歌浏览器" => &["google chrome", "chrome"],
+        "edge" | "微软浏览器" => &["microsoft edge", "edge"],
+        _ => &[],
+    };
+    for &e in extras {
+        if !variants.iter().any(|v| v == e) {
+            variants.push(e.to_owned());
+        }
+    }
+    variants
+}
+
+fn is_uninstaller_name(lower_stem: &str) -> bool {
+    lower_stem.contains("卸载")
+        || lower_stem.contains("uninstall")
+        || lower_stem.contains("uninst")
+        || lower_stem.contains("修复")
+        || lower_stem.contains("repair")
+}
+
+/// Pure shortcut discovery over caller-supplied directories (unit-testable on any OS).
+pub fn search_shortcuts_in(dirs: &[PathBuf], query: &str) -> Option<PathBuf> {
+    let variants = app_query_variants(query);
+    let mut best: Option<(u8, usize, PathBuf)> = None;
+
+    for dir in dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        collect_shortcut_matches(dir, 0, &variants, &mut best);
+    }
+
+    best.map(|(_, _, path)| path)
+}
+
+fn collect_shortcut_matches(
+    dir: &Path,
+    depth: usize,
+    variants: &[String],
+    best: &mut Option<(u8, usize, PathBuf)>,
+) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_dir() {
+            collect_shortcut_matches(&path, depth + 1, variants, best);
+            continue;
+        }
+        let is_lnk = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+        if !is_lnk {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let lower_stem = stem.trim().to_ascii_lowercase();
+        if lower_stem.is_empty() || is_uninstaller_name(&lower_stem) {
+            continue;
+        }
+        let mut rank: Option<u8> = None;
+        for v in variants {
+            if lower_stem == *v {
+                rank = Some(0);
+                break;
+            }
+            if lower_stem.starts_with(v) {
+                rank = Some(rank.map_or(1, |r| r.min(1)));
+            } else if v.chars().count() >= 2 && lower_stem.contains(v) {
+                rank = Some(rank.map_or(2, |r| r.min(2)));
+            }
+        }
+        if let Some(r) = rank {
+            let stem_len = lower_stem.chars().count();
+            let better = match best {
+                None => true,
+                Some((br, blen, _)) => (r, stem_len) < (*br, *blen),
+            };
+            if better {
+                *best = Some((r, stem_len, path));
+            }
+        }
     }
 }
 

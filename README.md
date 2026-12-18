@@ -33,7 +33,7 @@
 
 社区里有两个同名的 Freefall 项目，但各有局限：
 
-| 特性对比 | 原版 `colonelpanic8/freefall` | `walidboulanouar/freefall` | **本项目 `Landdive (LDive)` (v0.9.0)** |
+| 特性对比 | 原版 `colonelpanic8/freefall` | `walidboulanouar/freefall` | **本项目 `Landdive (LDive)` (v0.9.1)** |
 |---|---|---|---|
 | **支持的大模型** | 仅限 OpenAI Skydive（需 ChatGPT 账号） | 多模型（OpenAI / Claude / Gemini / Ollama 等） | **全模型原生支持（12 个一键预设 + 任意兼容接口）+ 可选 Skydive** |
 | **Windows GUI 悬浮条** | 原生 Rust 透明悬浮条 | 仅 macOS 有 Swift App，Windows 为无头 CLI 预览 | **原生 Rust 透明悬浮条 + 内置 Model/LLM 设置页 + 托盘** |
@@ -123,7 +123,7 @@ flowchart LR
 
 ### 1. 下载即用（推荐）
 
-从 [**GitHub Releases**](https://github.com/JonePoon/landdive/releases/latest) 下载 `landdive-v0.9.0-windows-x86_64.zip`，解压后直接**双击 `landdive.exe`** 启动桌面透明悬浮条（无黑框控制台，无需安装 Python 或 VC++ 运行库）：
+从 [**GitHub Releases**](https://github.com/JonePoon/landdive/releases/latest) 下载 `landdive-v0.9.1-windows-x86_64.zip`，解压后直接**双击 `landdive.exe`** 启动桌面透明悬浮条（无黑框控制台，无需安装 Python 或 VC++ 运行库）：
 
 1. 展开全中文悬浮条（未配置密钥时顶部自动展示 3 步新手引导），进入 **设置 → 模型与大脑**。
 2. 点选任意厂商预设（例如 **通义千问**、**DeepSeek**、**Claude**、**Gemini** 或本地 **Ollama**）。

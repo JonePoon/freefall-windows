@@ -399,14 +399,32 @@ fn match_open(cleaned: &str) -> Option<InstantMatch> {
         });
     }
 
-    let canonical = canonical_open_alias(&lower)?;
-    Some(InstantMatch {
-        description: format!("打开 {target}"),
-        commands: vec![json!({
-            "type": "computer.open",
-            "target": canonical,
-        })],
-    })
+    if let Some(canonical) = canonical_open_alias(&lower) {
+        return Some(InstantMatch {
+            description: format!("打开 {target}"),
+            commands: vec![json!({
+                "type": "computer.open",
+                "target": canonical,
+            })],
+        });
+    }
+
+    // Dynamically match any installed Windows Start Menu / Desktop app (e.g. QQ, 微信, Steam, WPS)
+    // as long as the target is a short, safe app name without paths or arguments.
+    if target.chars().count() <= 24
+        && !target.contains(['\\', '/', ':', '"', '\''])
+        && win_open::can_resolve_app(target)
+    {
+        return Some(InstantMatch {
+            description: format!("打开 {target}"),
+            commands: vec![json!({
+                "type": "computer.open",
+                "target": target,
+            })],
+        });
+    }
+
+    None
 }
 
 /// Whitelist of unambiguous Windows app & user-folder aliases safe for zero-model launch.
@@ -486,9 +504,9 @@ mod tests {
 
         // Unknown apps or unsafe schemes must NOT be intercepted.
         for non_match in [
-            "打开微信",
+            "打开不存在的软件XYZ999",
             "打开未知软件",
-            "open photoshop",
+            "open nonexistent_app_xyz999",
             "open file:///C:/Windows/cmd.exe",
             "打开 javascript:alert(1)",
             "打开 https://example.com 查一下文档",

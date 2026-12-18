@@ -230,22 +230,49 @@ impl LlmClient {
         parse_locate_response(&raw, sent_w, sent_h)
     }
 
-    /// Send a minimal text probe to verify endpoint connectivity, auth, and model availability.
+    /// Send a minimal multimodal vision probe (with a tiny 8x8 JPEG) to verify endpoint
+    /// connectivity, auth, AND image support. If vision fails while text succeeds, reports a clear
+    /// message warning that the selected model cannot read screenshots.
     pub async fn test_connection(&self) -> Result<String> {
+        use base64::{Engine as _, prelude::BASE64_STANDARD};
+
         let start = Instant::now();
-        let probe = [LlmMessage {
+        let tiny_rgb = vec![128u8; 8 * 8 * 3];
+        let mut jpeg_buf = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg_buf, 60)
+            .encode(&tiny_rgb, 8, 8, ExtendedColorType::Rgb8)
+            .context("Failed to encode vision probe JPEG")?;
+        let probe_b64 = BASE64_STANDARD.encode(&jpeg_buf);
+
+        let vision_probe = [LlmMessage {
             role: "user".to_owned(),
             text: "Reply with OK.".to_owned(),
-            image_jpeg_b64: None,
+            image_jpeg_b64: Some(probe_b64),
         }];
-        let reply = self.chat_vision("Reply briefly.", &probe).await?;
-        let elapsed_ms = start.elapsed().as_millis();
-        let single_line = reply.split_whitespace().collect::<Vec<_>>().join(" ");
-        let preview = truncate_and_redact(&single_line, self.api_key.as_deref(), 80);
-        if preview.is_empty() {
-            Ok(format!("Connected ({elapsed_ms}ms)"))
-        } else {
-            Ok(format!("Connected ({elapsed_ms}ms): {preview}"))
+        match self.chat_vision("Reply briefly.", &vision_probe).await {
+            Ok(reply) => {
+                let elapsed_ms = start.elapsed().as_millis();
+                let single_line = reply.split_whitespace().collect::<Vec<_>>().join(" ");
+                let preview = truncate_and_redact(&single_line, self.api_key.as_deref(), 80);
+                if preview.is_empty() {
+                    Ok(format!("视觉接口已连通 ({elapsed_ms}ms)"))
+                } else {
+                    Ok(format!("视觉接口已连通 ({elapsed_ms}ms): {preview}"))
+                }
+            }
+            Err(vision_err) => {
+                let text_probe = [LlmMessage {
+                    role: "user".to_owned(),
+                    text: "Reply with OK.".to_owned(),
+                    image_jpeg_b64: None,
+                }];
+                if self.chat_vision("Reply briefly.", &text_probe).await.is_ok() {
+                    bail!(
+                        "该模型仅支持纯文本，不支持截图视觉输入（视觉探测报错：{vision_err}）。请更换支持多模态视觉的模型（如 qwen-vl / nemotron-vl / claude / gemini / gpt-4o）。"
+                    );
+                }
+                Err(vision_err)
+            }
         }
     }
 
