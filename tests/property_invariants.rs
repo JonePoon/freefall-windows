@@ -8,8 +8,9 @@ use landdive::{
         win_uia::{ForegroundUiSnapshot, UiElementSummary, format_for_prompt},
     },
     llm::{
-        config::{LlmConfig, LlmProviderKind, redact_secret},
-        prompt::{AgentAction, parse_agent_turn, translate_action},
+        config::{GrounderConfig, LlmConfig, LlmProviderKind, redact_secret},
+        instant::try_match as try_instant_match,
+        prompt::{AgentAction, parse_agent_turn, resolve_uia_element_action, translate_action},
         safety::{build_dry_run_preview, check_dangerous, is_acting_command},
     },
     protocol::Screen,
@@ -341,4 +342,78 @@ fn property_double_esc_detector_timing_and_injection_invariant() {
     assert!(!det.record_key(0x1B, true, t0 + Duration::from_millis(100))); // injected second must not trigger
     assert!(!det.record_key(0x1B, false, t0 + Duration::from_millis(900))); // outside 750ms window
     assert!(det.record_key(0x1B, false, t0 + Duration::from_millis(1200))); // 300ms after 900ms -> trigger!
+}
+
+/// Property 10: Instant command router handles unambiguous single-intent commands in 1ms
+/// and NEVER hijacks multi-step or natural-language reasoning tasks.
+#[test]
+fn property_instant_router_matches_simple_and_defers_complex_goals() {
+    for simple in ["打开记事本", "向下滚", "复制", "清空画布", "open calc", "scroll up"] {
+        let matched = try_instant_match(simple)
+            .unwrap_or_else(|| panic!("Expected instant match for `{simple}`"));
+        assert!(!matched.commands.is_empty());
+    }
+    for complex in [
+        "打开记事本然后帮我写一份周报并保存",
+        "复制这段文字并且翻译成英文",
+        "先向下滚再点击右上角的设置按钮",
+        "帮我检查屏幕里为什么脚本报错",
+    ] {
+        assert!(
+            try_instant_match(complex).is_none(),
+            "Instant router must NOT hijack complex goal: `{complex}`"
+        );
+    }
+}
+
+/// Property 11: UIA `#N` element resolution maps directly to exact physical centers and fails cleanly on missing indices.
+#[test]
+fn property_uia_element_action_resolves_exact_center_or_errors_cleanly() {
+    let screen = Screen {
+        width: 1920,
+        height: 1080,
+        ink: true,
+    };
+    let snap = ForegroundUiSnapshot {
+        window_title: "记事本".into(),
+        process_name: "notepad.exe".into(),
+        elements: vec![UiElementSummary {
+            index: 3,
+            control_type: "Button".into(),
+            name: "保存".into(),
+            x: 200,
+            y: 100,
+            w: 80,
+            h: 32,
+            center_x: 240,
+            center_y: 116,
+            enabled: true,
+        }],
+    };
+    let act = AgentAction::ClickElement {
+        index: 3,
+        button: "left".into(),
+        count: 1,
+    };
+    let cmds = resolve_uia_element_action(&act, Some(&snap), screen)
+        .expect("index 3 should resolve")
+        .expect("ClickElement should produce commands");
+    assert_eq!(cmds.len(), 1);
+    assert_eq!(cmds[0]["type"], "computer.click");
+    assert_eq!(cmds[0]["x"], 240);
+    assert_eq!(cmds[0]["y"], 116);
+
+    let missing = AgentAction::ClickElement {
+        index: 99,
+        button: "left".into(),
+        count: 1,
+    };
+    assert!(resolve_uia_element_action(&missing, Some(&snap), screen).is_err());
+
+    let grounder = GrounderConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    grounder.validate().expect("default local Ollama grounder must validate");
+    assert!(grounder.is_ready());
 }

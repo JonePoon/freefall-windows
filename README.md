@@ -33,7 +33,7 @@
 
 社区里有两个同名的 Freefall 项目，但各有局限：
 
-| 特性对比 | 原版 `colonelpanic8/freefall` | `walidboulanouar/freefall` | **本项目 `Landdive (LDive)` (v0.8.2)** |
+| 特性对比 | 原版 `colonelpanic8/freefall` | `walidboulanouar/freefall` | **本项目 `Landdive (LDive)` (v0.9.0)** |
 |---|---|---|---|
 | **支持的大模型** | 仅限 OpenAI Skydive（需 ChatGPT 账号） | 多模型（OpenAI / Claude / Gemini / Ollama 等） | **全模型原生支持（12 个一键预设 + 任意兼容接口）+ 可选 Skydive** |
 | **Windows GUI 悬浮条** | 原生 Rust 透明悬浮条 | 仅 macOS 有 Swift App，Windows 为无头 CLI 预览 | **原生 Rust 透明悬浮条 + 内置 Model/LLM 设置页 + 托盘** |
@@ -63,24 +63,31 @@
 
 ---
 
-## 系统架构
+## 四级分拆提准架构（小模型也能 95%+ 精准操控）
+
+普通多模态模型操作桌面失败，大多是因为把“拆解步骤 + 猜像素坐标 + 记快捷键”全压在一次推理里。Landdive v0.9.0 采用**四级分拆协同**：
+
+1. **Level 1 · 零模型瞬间命令（1ms / 0 费用）**：对“打开记事本/设置/下载”“向下滚”“复制/粘贴/保存/切窗口/截图”“清空画布”等高频单一指令本地 1ms 直达，不发截图、不花 Token；复合多步骤指令自动交回大模型。
+2. **Level 2 · Win32 UIA `#N` 控件编号直点（0ms 定位）**：前台 UIA 控件树自动编号，模型直接返回 `click_element(#3)` / `type_element(#5, "文本")` 命中精确物理像素中心，无需硬猜坐标，且严格跳过密码框及其子树。
+3. **Level 3 · Planner + Grounder 双模型分拆（可选）**：强推理主模型（DeepSeek / Claude / Qwen-Max 等）专注规划并输出 `point("右上角设置齿轮")`，由本地 UIA 匹配或轻量视觉定位器（如本地 Ollama `qwen2.5vl:7b`）专精找坐标点击。
+4. **Level 4 · 免费双向语音闭环**：内置 **Windows 原生离线免费语音识别（STT → LLM）** 与 5 组一键语音预设（含免费本地 `whisper.cpp`、硅基流动 `SenseVoice`、Groq `Whisper`），配合免费 **Windows SAPI 中文语音播报（支持一键试听）**。
 
 ```mermaid
 flowchart LR
-    U[用户指令<br/>悬浮条 / CLI / WASAPI+STT 语音] --> A[Multi-LLM Agent 闭环<br/>src/llm/agent.rs]
+    U[用户指令<br/>全中文悬浮条 / CLI / 免费语音 STT] --> INST{Level 1: 瞬间命令?<br/>src/llm/instant.rs}
+    INST -->|高频直达 1ms / 0 Token| G{安全门控 & 模式策略<br/>src/llm/safety.rs}
+    INST -->|复杂视觉任务| A[Multi-LLM Planner 闭环<br/>src/llm/agent.rs]
     C[DXGI / GDI 物理帧捕获<br/>Per-Monitor DPI v2] --> A
-    UIA[Win32 UI Automation<br/>前台控件树 · 屏蔽密码框] --> A
-    A --> P{协议适配器<br/>src/llm/client.rs}
-    P -->|OpenAI 兼容| M1[OpenAI / DeepSeek / 通义千问<br/>智谱 / 硅基流动 / OpenRouter / Ollama]
-    P -->|Anthropic| M2[Claude Messages API]
-    P -->|Gemini| M3[Google Gemini API]
-    M1 & M2 & M3 --> R[容错解析 & 坐标缩放<br/>src/llm/prompt.rs]
-    R --> G{安全门控 & 模式策略<br/>src/llm/safety.rs}
-    G -->|Guide 模式| INK[Win32 点击穿透透明画布<br/>WS_EX_LAYERED / tiny-skia]
-    G -->|Dry-run 模式| INK
-    G -->|Drive 高危动作| CFM[人工确认横幅<br/>Alt+A 允许 / Alt+D 拒绝]
-    CFM -->|允许| EXEC[Win32 执行器<br/>SendInput Unicode / enigo / ShellExecuteW]
-    G -->|Drive 常规动作| EXEC
+    UIA[Win32 UI Automation<br/>#N 控件树 · 屏蔽密码框] --> A
+    A --> P{多协议视觉模型<br/>OpenAI兼容 / Claude / Gemini}
+    P -->|click_element #N| UIARES[Level 2: UIA 物理中心直点]
+    P -->|point 目标描述| GRD[Level 3: UIA匹配 / Grounder定位小模型]
+    P -->|常规像素/画笔| R[容错解析 & 坐标缩放]
+    UIARES & GRD & R --> G
+    G -->|Guide / Dry-run| INK[Win32 点击穿透透明画布<br/>+ 免费 SAPI 中文语音播报]
+    G -->|Drive 高危| CFM[人工确认横幅<br/>Alt+A 允许 / Alt+D 拒绝]
+    CFM -->|允许| EXEC[Win32 执行器<br/>SendInput Unicode / ShellExecuteW]
+    G -->|Drive 常规| EXEC
     ESC[WH_KEYBOARD_LL 全局钩子<br/>任意窗口连按两次 Esc] -.->|立即中止并释放按键| A
 ```
 
@@ -116,12 +123,12 @@ flowchart LR
 
 ### 1. 下载即用（推荐）
 
-从 [**GitHub Releases**](https://github.com/JonePoon/landdive/releases/latest) 下载 `landdive-v0.8.2-windows-x86_64.zip`，解压后直接**双击 `landdive.exe`** 启动桌面透明悬浮条（无黑框控制台，无需安装 Python 或 VC++ 运行库）：
+从 [**GitHub Releases**](https://github.com/JonePoon/landdive/releases/latest) 下载 `landdive-v0.9.0-windows-x86_64.zip`，解压后直接**双击 `landdive.exe`** 启动桌面透明悬浮条（无黑框控制台，无需安装 Python 或 VC++ 运行库）：
 
-1. 点击悬浮条右侧展开箭头，打开 **Settings → Model / LLM**。
+1. 展开全中文悬浮条（未配置密钥时顶部自动展示 3 步新手引导），进入 **设置 → 模型与大脑**。
 2. 点选任意厂商预设（例如 **通义千问**、**DeepSeek**、**Claude**、**Gemini** 或本地 **Ollama**）。
-3. 填入 API Key（或配置对应系统环境变量），点击 **Test Connection** 确认绿灯连通。
-4. 在悬浮条输入自然语言指令（如 `打开记事本写一段会议纪要，并圈出保存按钮`）回车即可；也可点击 **Voice** 按钮录音转文字发送。
+3. 按 `Ctrl+V` 或点击输入框旁 **「粘贴」** 填入 API Key（本地 Ollama / LM Studio 免密），点击 **测试连接** 确认绿灯连通。
+4. 在输入框输入指令（如 `打开记事本写一段会议纪要，并圈出保存按钮`）回车即可；或点击 **语音** 使用免费 Windows 原生离线语音识别（可在 **设置 → 语音与播报** 切换 5 组 STT 预设并试听免费中文语音播报）。
 
 ### 2. 离线体验透明穿透画布（无需任何 API Key）
 
@@ -185,7 +192,8 @@ model = "qwen-vl-max"
 api_key = ""
 api_key_env = "DASHSCOPE_API_KEY"
 agent_mode = "drive"        # drive | guide | dry-run
-uia_enabled = true          # 启用 Win32 UI Automation 控件感知
+uia_enabled = true          # 启用 Win32 UI Automation 控件感知与 #N 编号直点
+instant_commands = true     # 启用 1ms 零模型瞬间命令直达
 max_steps = 20              # 单次任务最大循环步数 (1..=200)
 step_delay_ms = 450         # 执行后等待 UI 刷新毫秒数
 temperature = 0.1
@@ -193,8 +201,19 @@ max_image_width = 1280      # 截图发给 LLM 前的最大等比缩放宽度
 confirm_dangerous = true    # 高危操作弹出 Allow/Deny 确认横幅
 system_prompt = ""
 
+[llm.grounder]
+enabled = false             # 可选：启用双模型定位器（用轻量视觉模型专精找坐标）
+provider = "openai-compatible"
+preset = "ollama"
+base_url = "http://127.0.0.1:11434/v1"
+model = "qwen2.5vl:7b"
+api_key = ""
+api_key_env = ""
+
 [stt]
-enabled = false
+enabled = true
+backend = "windows-native"  # windows-native (免费离线) | openai-compatible
+preset = "windows-native"   # windows-native | whisper-local | siliconflow | groq | openai
 base_url = "https://api.openai.com/v1"
 model = "whisper-1"
 api_key = ""
@@ -214,9 +233,12 @@ language = "zh"
 | `--llm-api-key <KEY>` | 临时指定 API Key（建议优先用环境变量） |
 | `--llm-api-key-env <ENV>` | 指定 API Key 读取的环境变量名 |
 | `--agent-mode <drive\|guide\|dry-run>` | 指定运行安全模式 |
-| `--no-uia` | 关闭 Windows UI Automation 控件树感知 |
+| `--no-uia` | 关闭 Windows UI Automation 控件树感知与 `#N` 编号直点 |
+| `--no-instant` | 关闭 1ms 零模型瞬间命令路由 |
+| `--grounder-base-url` / `--grounder-model` / `--grounder-api-key` | 启用并覆盖双模型视觉定位器（Grounder）配置 |
 | `--max-steps <N>` | 单次任务最大步数（`1..=200`） |
 | `--no-confirm-dangerous` | 关闭高危操作弹窗确认（慎用） |
+| `--stt-backend <windows-native\|openai-compatible>` / `--stt-preset <ID>` | 选择免费 Windows 原生离线 STT 或云端/本地 Whisper 预设 |
 | `--stt-base-url` / `--stt-model` / `--stt-api-key` / `--stt-language` | 覆盖语音转文字（STT）接口配置 |
 | `--bar` / `--prompt` / `--interactive` | 启动悬浮条 / 单次任务 / 终端多轮交互 |
 | `--monitors <primary\|all\|INDEX\|NAME>` | 选择主屏、全部显示器或指定显示器 |

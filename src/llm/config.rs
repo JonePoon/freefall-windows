@@ -58,6 +58,146 @@ impl LlmProviderKind {
     }
 }
 
+/// Speech-to-text execution backend.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum SttBackendKind {
+    /// Windows built-in offline speech recognition (`System.Speech`, zero API key).
+    #[default]
+    #[serde(rename = "windows-native", alias = "windows_native", alias = "windows")]
+    #[value(name = "windows-native", alias = "windows")]
+    WindowsNative,
+    /// OpenAI-compatible `/audio/transcriptions` endpoint (local whisper.cpp or cloud).
+    #[serde(
+        rename = "openai-compatible",
+        alias = "open-ai-compatible",
+        alias = "openai_compatible"
+    )]
+    #[value(name = "openai-compatible", alias = "open-ai-compatible")]
+    OpenAiCompatible,
+}
+
+impl SttBackendKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::WindowsNative => "Windows 原生离线 (免费)",
+            Self::OpenAiCompatible => "Whisper 兼容接口",
+        }
+    }
+
+    /// Parse STT backend kind from canonical names or common aliases.
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        let key = raw.trim().to_ascii_lowercase();
+        match key.as_str() {
+            "windows-native"
+            | "windows_native"
+            | "windows"
+            | "native"
+            | "win"
+            | "sapi"
+            | "system-speech"
+            | "offline" => Some(Self::WindowsNative),
+            "openai-compatible"
+            | "open-ai-compatible"
+            | "openai_compatible"
+            | "openai"
+            | "whisper"
+            | "whisper-local"
+            | "whisper.cpp"
+            | "siliconflow"
+            | "groq"
+            | "http"
+            | "api" => Some(Self::OpenAiCompatible),
+            _ => None,
+        }
+    }
+}
+
+/// Built-in preset template for speech-to-text voice input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SttPreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub backend: SttBackendKind,
+    pub base_url: &'static str,
+    pub default_model: &'static str,
+    pub api_key_env: &'static str,
+    pub requires_key: bool,
+}
+
+pub const STT_PRESETS: &[SttPreset] = &[
+    SttPreset {
+        id: "windows-native",
+        label: "Windows 原生离线 (免费)",
+        backend: SttBackendKind::WindowsNative,
+        base_url: "",
+        default_model: "system-speech",
+        api_key_env: "",
+        requires_key: false,
+    },
+    SttPreset {
+        id: "whisper-local",
+        label: "本地 whisper.cpp (免费)",
+        backend: SttBackendKind::OpenAiCompatible,
+        base_url: "http://127.0.0.1:8178/v1",
+        default_model: "whisper-1",
+        api_key_env: "",
+        requires_key: false,
+    },
+    SttPreset {
+        id: "siliconflow",
+        label: "硅基流动 SenseVoice (免费额度)",
+        backend: SttBackendKind::OpenAiCompatible,
+        base_url: "https://api.siliconflow.cn/v1",
+        default_model: "FunAudioLLM/SenseVoiceSmall",
+        api_key_env: "SILICONFLOW_API_KEY",
+        requires_key: true,
+    },
+    SttPreset {
+        id: "groq",
+        label: "Groq Whisper (免费额度)",
+        backend: SttBackendKind::OpenAiCompatible,
+        base_url: "https://api.groq.com/openai/v1",
+        default_model: "whisper-large-v3-turbo",
+        api_key_env: "GROQ_API_KEY",
+        requires_key: true,
+    },
+    SttPreset {
+        id: "openai",
+        label: "OpenAI Whisper",
+        backend: SttBackendKind::OpenAiCompatible,
+        base_url: "https://api.openai.com/v1",
+        default_model: "whisper-1",
+        api_key_env: "OPENAI_API_KEY",
+        requires_key: true,
+    },
+];
+
+/// Lookup an STT preset by canonical id (case-insensitive) or common alias.
+pub fn find_stt_preset(id: &str) -> Option<&'static SttPreset> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(preset) = STT_PRESETS
+        .iter()
+        .find(|p| p.id.eq_ignore_ascii_case(trimmed))
+    {
+        return Some(preset);
+    }
+    let alias = match trimmed.to_ascii_lowercase().as_str() {
+        "windows" | "native" | "win" | "windows_native" | "system-speech" | "offline" => {
+            "windows-native"
+        }
+        "local" | "whisper" | "whisper.cpp" | "whisper_local" | "whispercpp" => "whisper-local",
+        "sensevoice" | "sf" => "siliconflow",
+        "groq-whisper" => "groq",
+        "openai-whisper" | "whisper-1" => "openai",
+        _ => return None,
+    };
+    STT_PRESETS.iter().find(|p| p.id == alias)
+}
+
 /// Execution policy for desktop actions returned by the LLM agent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "kebab-case")]
@@ -293,6 +433,137 @@ fn validate_env_name(name: &str, field: &str) -> Result<()> {
     Ok(())
 }
 
+/// Optional dedicated vision grounder model configuration for dual-model coordinate localization.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GrounderConfig {
+    pub enabled: bool,
+    pub provider: LlmProviderKind,
+    pub preset: String,
+    pub base_url: String,
+    pub model: String,
+    pub api_key: String,
+    pub api_key_env: String,
+}
+
+impl Default for GrounderConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: LlmProviderKind::OpenAiCompatible,
+            preset: "ollama".to_owned(),
+            base_url: "http://127.0.0.1:11434/v1".to_owned(),
+            model: "qwen2.5vl:7b".to_owned(),
+            api_key: String::new(),
+            api_key_env: String::new(),
+        }
+    }
+}
+
+impl GrounderConfig {
+    /// Populate grounder provider, base URL, default model, and API key env from a non-Skydive preset.
+    pub fn apply_preset(&mut self, preset_id: &str) {
+        if let Some(preset) = find_preset(preset_id)
+            && preset.kind != LlmProviderKind::Skydive
+        {
+            self.preset = preset.id.to_owned();
+            self.provider = preset.kind;
+            self.base_url = preset.base_url.to_owned();
+            self.model = preset.default_model.to_owned();
+            self.api_key_env = preset.api_key_env.to_owned();
+        }
+    }
+
+    /// Whether this grounder configuration requires a non-empty API key before calling the API.
+    pub fn requires_api_key(&self) -> bool {
+        !is_loopback_url(&self.base_url)
+    }
+
+    /// Resolve grounder API key from explicit config first, then from the configured environment variable.
+    pub fn resolve_api_key(&self) -> Option<String> {
+        self.resolve_api_key_with(|name| env::var(name).ok())
+    }
+
+    pub(crate) fn resolve_api_key_with<F>(&self, lookup: F) -> Option<String>
+    where
+        F: FnOnce(&str) -> Option<String>,
+    {
+        let direct = self.api_key.trim();
+        if !direct.is_empty() {
+            return Some(direct.to_owned());
+        }
+        let env_name = self.api_key_env.trim();
+        if !env_name.is_empty()
+            && let Some(val) = lookup(env_name)
+        {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+        None
+    }
+
+    /// Return true when the grounder is enabled and has enough configuration to run localization requests.
+    pub fn is_ready(&self) -> bool {
+        self.is_ready_with(|name| env::var(name).ok())
+    }
+
+    pub(crate) fn is_ready_with<F>(&self, lookup: F) -> bool
+    where
+        F: FnOnce(&str) -> Option<String>,
+    {
+        self.enabled
+            && self.provider != LlmProviderKind::Skydive
+            && !self.base_url.trim().is_empty()
+            && !self.model.trim().is_empty()
+            && (!self.requires_api_key() || self.resolve_api_key_with(lookup).is_some())
+    }
+
+    /// Convert this grounder config into a single-step `LlmConfig` suitable for `LlmClient`.
+    pub fn to_llm_config(&self) -> LlmConfig {
+        LlmConfig {
+            provider: self.provider,
+            preset: self.preset.clone(),
+            base_url: self.base_url.clone(),
+            model: self.model.clone(),
+            api_key: self.api_key.clone(),
+            api_key_env: self.api_key_env.clone(),
+            agent_mode: AgentMode::Drive,
+            uia_enabled: false,
+            instant_commands: false,
+            max_steps: 1,
+            step_delay_ms: 0,
+            temperature: 0.0,
+            max_image_width: 1280,
+            confirm_dangerous: false,
+            system_prompt: String::new(),
+            grounder: None,
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.api_key.chars().any(char::is_control),
+            "Grounder api_key must not contain control characters"
+        );
+        validate_env_name(&self.api_key_env, "Grounder api_key_env")?;
+        if self.enabled {
+            ensure!(
+                self.provider != LlmProviderKind::Skydive,
+                "Grounder provider cannot be skydive"
+            );
+            validate_http_url(&self.base_url, "Grounder base_url")?;
+            let model = self.model.trim();
+            ensure!(
+                !model.is_empty() && model.len() <= 256 && !model.chars().any(char::is_control),
+                "Grounder model must be non-empty single-line text up to 256 characters"
+            );
+        }
+        Ok(())
+    }
+}
+
 /// Persistent and runtime configuration for the multi-LLM visual agent.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -305,12 +576,15 @@ pub struct LlmConfig {
     pub api_key_env: String,
     pub agent_mode: AgentMode,
     pub uia_enabled: bool,
+    pub instant_commands: bool,
     pub max_steps: u32,
     pub step_delay_ms: u64,
     pub temperature: f32,
     pub max_image_width: u32,
     pub confirm_dangerous: bool,
     pub system_prompt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grounder: Option<GrounderConfig>,
 }
 
 impl Default for LlmConfig {
@@ -324,12 +598,14 @@ impl Default for LlmConfig {
             api_key_env: "OPENAI_API_KEY".to_owned(),
             agent_mode: AgentMode::Drive,
             uia_enabled: true,
+            instant_commands: true,
             max_steps: 20,
             step_delay_ms: 450,
             temperature: 0.1,
             max_image_width: 1280,
             confirm_dangerous: true,
             system_prompt: String::new(),
+            grounder: None,
         }
     }
 }
@@ -520,15 +796,20 @@ impl LlmConfig {
                 "LLM model must be non-empty single-line text up to 256 characters"
             );
         }
+        if let Some(grounder) = &self.grounder {
+            grounder.validate()?;
+        }
         Ok(())
     }
 }
 
-/// Optional Speech-to-Text (Whisper-compatible) configuration for voice input with custom LLMs.
+/// Optional Speech-to-Text configuration (Windows offline SAPI or Whisper-compatible API).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SttConfig {
     pub enabled: bool,
+    pub backend: SttBackendKind,
+    pub preset: String,
     pub base_url: String,
     pub model: String,
     pub api_key: String,
@@ -540,6 +821,8 @@ impl Default for SttConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            backend: SttBackendKind::WindowsNative,
+            preset: "windows-native".to_owned(),
             base_url: "https://api.openai.com/v1".to_owned(),
             model: "whisper-1".to_owned(),
             api_key: String::new(),
@@ -550,6 +833,67 @@ impl Default for SttConfig {
 }
 
 impl SttConfig {
+    /// Populate STT backend, base URL, default model, and API key env from a preset.
+    pub fn apply_preset(&mut self, preset_id: &str) {
+        if let Some(preset) = find_stt_preset(preset_id) {
+            self.preset = preset.id.to_owned();
+            self.backend = preset.backend;
+            self.base_url = preset.base_url.to_owned();
+            self.model = preset.default_model.to_owned();
+            self.api_key_env = preset.api_key_env.to_owned();
+        }
+    }
+
+    /// Whether this STT configuration requires a non-empty API key before transcribing.
+    pub fn requires_api_key(&self) -> bool {
+        if self.backend == SttBackendKind::WindowsNative {
+            return false;
+        }
+        !is_loopback_url(&self.base_url)
+    }
+
+    /// Short label suitable for status bars, probe output, and preset summaries.
+    pub fn display_label(&self) -> String {
+        if self.backend == SttBackendKind::WindowsNative {
+            return self.backend.label().to_owned();
+        }
+        let vendor = find_stt_preset(&self.preset)
+            .filter(|p| p.backend == self.backend)
+            .map(|p| p.label)
+            .unwrap_or_else(|| self.backend.label());
+        let model = self.model.trim();
+        if model.is_empty() {
+            vendor.to_owned()
+        } else {
+            format!("{vendor} · {model}")
+        }
+    }
+
+    /// Return true when the configured STT backend has enough settings to attempt transcription.
+    pub fn is_ready(&self) -> bool {
+        self.is_ready_with(|name| env::var(name).ok())
+    }
+
+    pub(crate) fn is_ready_with<F>(&self, lookup: F) -> bool
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        if self.backend == SttBackendKind::WindowsNative {
+            return true;
+        }
+        if self.base_url.trim().is_empty() || self.model.trim().is_empty() {
+            return false;
+        }
+        if !self.requires_api_key() {
+            return true;
+        }
+        if !self.api_key.trim().is_empty() {
+            return true;
+        }
+        let env_name = self.api_key_env.trim();
+        !env_name.is_empty() && lookup(env_name).is_some_and(|v| !v.trim().is_empty())
+    }
+
     /// Resolve STT API key from STT config, STT env var, or fallback to LLM config key.
     pub fn resolve_api_key(&self, llm: &LlmConfig) -> Option<String> {
         self.resolve_api_key_with(llm, |name| env::var(name).ok())
@@ -576,12 +920,27 @@ impl SttConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
-        validate_http_url(&self.base_url, "STT base_url")?;
-        let model = self.model.trim();
-        ensure!(
-            !model.is_empty() && model.len() <= 128 && !model.chars().any(char::is_control),
-            "STT model must be non-empty single-line text up to 128 characters"
-        );
+        match self.backend {
+            SttBackendKind::WindowsNative => {
+                // Skip required URL check for offline Windows speech; still reject malformed non-empty URLs.
+                if !self.base_url.trim().is_empty() {
+                    validate_http_url(&self.base_url, "STT base_url")?;
+                }
+                let model = self.model.trim();
+                ensure!(
+                    model.len() <= 128 && !model.chars().any(char::is_control),
+                    "STT model must be single-line text up to 128 characters"
+                );
+            }
+            SttBackendKind::OpenAiCompatible => {
+                validate_http_url(&self.base_url, "STT base_url")?;
+                let model = self.model.trim();
+                ensure!(
+                    !model.is_empty() && model.len() <= 128 && !model.chars().any(char::is_control),
+                    "STT model must be non-empty single-line text up to 128 characters"
+                );
+            }
+        }
         ensure!(
             self.language.len() <= 32 && !self.language.chars().any(char::is_control),
             "STT language must be single-line text up to 32 characters"
@@ -892,5 +1251,150 @@ mod tests {
 
         let bad: std::result::Result<LlmConfig, _> = toml::from_str("bogus_field = 1");
         assert!(bad.is_err());
+    }
+
+    #[test]
+    fn stt_presets_and_backend_kind_work_cleanly() {
+        let required = [
+            "windows-native",
+            "whisper-local",
+            "siliconflow",
+            "groq",
+            "openai",
+        ];
+        assert_eq!(STT_PRESETS.len(), required.len());
+        for id in required {
+            let preset = find_stt_preset(id).unwrap_or_else(|| panic!("missing stt preset: {id}"));
+            assert_eq!(preset.id, id);
+
+            let mut stt = SttConfig::default();
+            stt.apply_preset(id);
+            assert_eq!(stt.preset, id);
+            assert_eq!(stt.backend, preset.backend);
+            assert_eq!(stt.base_url, preset.base_url);
+            assert_eq!(stt.model, preset.default_model);
+            assert_eq!(stt.api_key_env, preset.api_key_env);
+            assert_eq!(stt.requires_api_key(), preset.requires_key);
+            stt.validate()
+                .unwrap_or_else(|e| panic!("stt preset {id} failed validate: {e:#}"));
+        }
+
+        assert_eq!(
+            SttBackendKind::WindowsNative.label(),
+            "Windows 原生离线 (免费)"
+        );
+        assert_eq!(SttBackendKind::OpenAiCompatible.label(), "Whisper 兼容接口");
+        assert_eq!(
+            SttBackendKind::parse_loose("windows"),
+            Some(SttBackendKind::WindowsNative)
+        );
+        assert_eq!(
+            SttBackendKind::parse_loose("openai-compatible"),
+            Some(SttBackendKind::OpenAiCompatible)
+        );
+        assert_eq!(SttBackendKind::parse_loose("unknown"), None);
+
+        // WindowsNative requires no key and is ready immediately even with empty base_url.
+        let mut native = SttConfig::default();
+        native.apply_preset("windows-native");
+        assert!(native.base_url.is_empty());
+        assert!(!native.requires_api_key());
+        assert!(native.is_ready_with(|_| None));
+        assert_eq!(native.display_label(), "Windows 原生离线 (免费)");
+
+        // Local whisper.cpp requires no key and is ready immediately.
+        let mut local = SttConfig::default();
+        local.apply_preset("whisper-local");
+        assert!(!local.requires_api_key());
+        assert!(local.is_ready_with(|_| None));
+        assert!(local.display_label().contains("whisper-1"));
+
+        // Cloud preset requires API key.
+        let mut groq = SttConfig::default();
+        groq.apply_preset("groq");
+        assert!(groq.requires_api_key());
+        assert!(!groq.is_ready_with(|_| None));
+        assert!(groq.is_ready_with(|k| (k == "GROQ_API_KEY").then(|| "gsk_demo".into())));
+        groq.base_url = String::new();
+        assert!(groq.validate().is_err());
+
+        // TOML round-trip for SttConfig with new backend/preset fields and legacy fallback.
+        let serialized = toml::to_string(&local).unwrap();
+        assert!(
+            serialized.contains("backend = \"openai-compatible\""),
+            "unexpected serialized backend: {serialized}"
+        );
+        let parsed: SttConfig = toml::from_str(&serialized).unwrap();
+        assert_eq!(parsed, local);
+
+        let legacy: SttConfig = toml::from_str("enabled = true\nlanguage = \"en\"\n").unwrap();
+        assert_eq!(legacy.backend, SttBackendKind::WindowsNative);
+        assert_eq!(legacy.preset, "windows-native");
+    }
+
+    #[test]
+    fn grounder_config_presets_validation_and_llm_conversion() {
+        let mut g = GrounderConfig::default();
+        assert!(!g.enabled);
+        assert_eq!(g.provider, LlmProviderKind::OpenAiCompatible);
+        assert_eq!(g.preset, "ollama");
+        assert_eq!(g.base_url, "http://127.0.0.1:11434/v1");
+        assert_eq!(g.model, "qwen2.5vl:7b");
+        assert!(!g.requires_api_key());
+        assert!(!g.is_ready_with(|_| None));
+        g.validate().unwrap();
+
+        // Disabled grounder skips base_url/model/provider validation.
+        g.base_url = "not-a-url".into();
+        g.validate().unwrap();
+
+        // Enabling triggers strict validation.
+        g.enabled = true;
+        assert!(g.validate().is_err());
+
+        g.apply_preset("ollama");
+        g.validate().unwrap();
+        assert!(g.is_ready_with(|_| None));
+
+        // Skydive preset is ignored by apply_preset and rejected if set manually when enabled.
+        g.apply_preset("skydive");
+        assert_eq!(g.provider, LlmProviderKind::OpenAiCompatible);
+        g.provider = LlmProviderKind::Skydive;
+        assert!(g.validate().is_err());
+
+        // Cloud preset requires API key.
+        g.apply_preset("siliconflow");
+        assert!(g.requires_api_key());
+        assert!(!g.is_ready_with(|_| None));
+        assert!(g.is_ready_with(|k| (k == "SILICONFLOW_API_KEY").then(|| "sk-test".into())));
+        g.api_key = "direct-grounder-key".into();
+        assert_eq!(
+            g.resolve_api_key_with(|_| None).as_deref(),
+            Some("direct-grounder-key")
+        );
+        g.validate().unwrap();
+
+        let converted = g.to_llm_config();
+        assert_eq!(converted.provider, g.provider);
+        assert_eq!(converted.base_url, g.base_url);
+        assert_eq!(converted.model, g.model);
+        assert_eq!(converted.api_key, g.api_key);
+        assert!(!converted.instant_commands);
+        assert!(converted.grounder.is_none());
+        converted.validate().unwrap();
+
+        // LlmConfig with grounder round-trips through TOML and validates nested grounder.
+        let mut llm = LlmConfig {
+            instant_commands: false,
+            grounder: Some(g.clone()),
+            ..LlmConfig::default()
+        };
+        llm.validate().unwrap();
+        let serialized = toml::to_string(&llm).unwrap();
+        let parsed: LlmConfig = toml::from_str(&serialized).unwrap();
+        assert_eq!(parsed, llm);
+
+        llm.grounder.as_mut().unwrap().model = String::new();
+        assert!(llm.validate().is_err());
     }
 }

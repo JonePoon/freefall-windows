@@ -385,6 +385,30 @@ impl ProbeReport {
                 severity: uia.severity,
             });
         }
+        if let Some(instant) = self.check("LLM Backend", "instant_commands") {
+            rows.push(ProbeSummaryRow {
+                group: "LLM Backend",
+                label: "Instant",
+                value: instant.value.clone(),
+                severity: instant.severity,
+            });
+        }
+        if let Some(grounder) = self.check("LLM Backend", "grounder") {
+            rows.push(ProbeSummaryRow {
+                group: "LLM Backend",
+                label: "Grounder",
+                value: grounder.value.clone(),
+                severity: grounder.severity,
+            });
+        }
+        if let Some(stt) = self.check("LLM Backend", "stt_backend") {
+            rows.push(ProbeSummaryRow {
+                group: "LLM Backend",
+                label: "Voice STT",
+                value: stt.value.clone(),
+                severity: stt.severity,
+            });
+        }
 
         // Display & Overlay
         if let Some(display) = self.check("System & Display", "display_mode") {
@@ -728,16 +752,28 @@ pub async fn probe_report() -> ProbeReport {
 }
 
 pub async fn probe_report_with_model_dir(wake_model_dir: Option<&Path>) -> ProbeReport {
-    let llm = crate::config::resolve_load_path(None)
-        .and_then(|path| crate::config::ConfigFile::load_from_path(&path).ok())
-        .and_then(|cfg| cfg.llm)
+    let loaded = crate::config::resolve_load_path(None)
+        .and_then(|path| crate::config::ConfigFile::load_from_path(&path).ok());
+    let llm = loaded
+        .as_ref()
+        .and_then(|cfg| cfg.llm.clone())
         .unwrap_or_default();
-    probe_report_with_llm(wake_model_dir, &llm).await
+    let stt = loaded.and_then(|cfg| cfg.stt).unwrap_or_default();
+    probe_report_with_llm_and_stt(wake_model_dir, &llm, &stt).await
 }
 
 pub async fn probe_report_with_llm(
     wake_model_dir: Option<&Path>,
     llm: &crate::llm::LlmConfig,
+) -> ProbeReport {
+    let stt = crate::llm::SttConfig::default();
+    probe_report_with_llm_and_stt(wake_model_dir, llm, &stt).await
+}
+
+pub async fn probe_report_with_llm_and_stt(
+    wake_model_dir: Option<&Path>,
+    llm: &crate::llm::LlmConfig,
+    stt: &crate::llm::SttConfig,
 ) -> ProbeReport {
     let mut sections = Vec::new();
     let mut account = AccountUsageSummary::default();
@@ -947,6 +983,38 @@ pub async fn probe_report_with_llm(
     };
     #[cfg(not(windows))]
     let (uia_text, uia_sev) = ("n/a (non-Windows)", ProbeSeverity::Info);
+    let (instant_text, instant_sev) = if llm.instant_commands {
+        ("enabled (1ms local fast path)", ProbeSeverity::Ok)
+    } else {
+        ("disabled", ProbeSeverity::Info)
+    };
+    let (grounder_text, grounder_sev) = match llm.grounder.as_ref().filter(|g| g.enabled) {
+        Some(g) if g.is_ready() => (
+            format!("enabled ({} · {})", g.model, g.base_url),
+            ProbeSeverity::Ok,
+        ),
+        Some(g) => (
+            format!("enabled ({} · missing API key)", g.model),
+            ProbeSeverity::Warn,
+        ),
+        None => ("disabled".to_owned(), ProbeSeverity::Info),
+    };
+    let (stt_text, stt_sev) = match stt.backend {
+        crate::llm::config::SttBackendKind::WindowsNative => (
+            format!("{} (ready, no API key)", stt.display_label()),
+            ProbeSeverity::Ok,
+        ),
+        crate::llm::config::SttBackendKind::OpenAiCompatible => {
+            if stt.is_ready() || stt.resolve_api_key(llm).is_some() {
+                (format!("{} (ready)", stt.display_label()), ProbeSeverity::Ok)
+            } else {
+                (
+                    format!("{} (missing API key)", stt.display_label()),
+                    ProbeSeverity::Warn,
+                )
+            }
+        }
+    };
     let llm_checks = vec![
         ProbeCheck::new("provider", llm.provider.label(), ProbeSeverity::Info),
         ProbeCheck::new(
@@ -979,6 +1047,9 @@ pub async fn probe_report_with_llm(
         ProbeCheck::new("agent_mode", llm.agent_mode.label(), ProbeSeverity::Info),
         ProbeCheck::new("api_key_source", api_key_source, key_severity),
         ProbeCheck::new("windows_uia", uia_text, uia_sev),
+        ProbeCheck::new("instant_commands", instant_text, instant_sev),
+        ProbeCheck::new("grounder", grounder_text, grounder_sev),
+        ProbeCheck::new("stt_backend", stt_text, stt_sev),
         ProbeCheck::new(
             "status",
             if llm_ready {
@@ -1182,10 +1253,18 @@ pub async fn probe_report_with_llm(
         report.redact_with(&env_creds);
     }
     let llm_secret = llm.resolve_api_key();
+    let grounder_secret = llm.grounder.as_ref().and_then(|g| g.resolve_api_key());
+    let stt_secret = stt.resolve_api_key(llm);
     for section in &mut report.sections {
         for check in &mut section.checks {
-            check.key = crate::llm::config::redact_secret(&check.key, llm_secret.as_deref());
-            check.value = crate::llm::config::redact_secret(&check.value, llm_secret.as_deref());
+            for secret in [
+                llm_secret.as_deref(),
+                grounder_secret.as_deref(),
+                stt_secret.as_deref(),
+            ] {
+                check.key = crate::llm::config::redact_secret(&check.key, secret);
+                check.value = crate::llm::config::redact_secret(&check.value, secret);
+            }
         }
     }
     report
@@ -1200,7 +1279,8 @@ pub async fn probe() -> Result<()> {
 pub async fn probe_with_options(opts: &Options) -> Result<()> {
     let wake_dir = opts.wake_config().model_dir;
     let llm = opts.llm_config();
-    let report = probe_report_with_llm(wake_dir.as_deref(), &llm).await;
+    let stt = opts.stt_config();
+    let report = probe_report_with_llm_and_stt(wake_dir.as_deref(), &llm, &stt).await;
     print!("{}", report.format_text());
     Ok(())
 }
@@ -2007,6 +2087,9 @@ mod tests {
         assert!(text.contains("[LLM Backend]"));
         assert!(text.contains("deepseek"));
         assert!(text.contains("api_key_source"));
+        assert!(text.contains("instant_commands"));
+        assert!(text.contains("grounder"));
+        assert!(text.contains("stt_backend"));
         assert!(!text.contains("sk-super-secret-probe-token-9999"));
 
         let key_check = report
@@ -2015,6 +2098,23 @@ mod tests {
         assert_eq!(key_check.value, "config");
         assert_eq!(key_check.severity, ProbeSeverity::Ok);
 
+        let instant_check = report
+            .check("LLM Backend", "instant_commands")
+            .expect("instant_commands check");
+        assert!(instant_check.value.contains("enabled"));
+        assert_eq!(instant_check.severity, ProbeSeverity::Ok);
+
+        let grounder_check = report
+            .check("LLM Backend", "grounder")
+            .expect("grounder check");
+        assert_eq!(grounder_check.value, "disabled");
+
+        let stt_check = report
+            .check("LLM Backend", "stt_backend")
+            .expect("stt_backend check");
+        assert!(stt_check.value.contains("Windows"));
+        assert_eq!(stt_check.severity, ProbeSeverity::Ok);
+
         let auth_check = report.check("Account", "auth").expect("account auth check");
         assert_ne!(auth_check.severity, ProbeSeverity::Error);
         assert_ne!(auth_check.severity, ProbeSeverity::Warn);
@@ -2022,6 +2122,9 @@ mod tests {
         let rows = report.summary_rows();
         assert!(rows.iter().any(|r| r.group == "LLM Backend" && r.label == "Model"));
         assert!(rows.iter().any(|r| r.group == "LLM Backend" && r.label == "API Key"));
+        assert!(rows.iter().any(|r| r.group == "LLM Backend" && r.label == "Instant"));
+        assert!(rows.iter().any(|r| r.group == "LLM Backend" && r.label == "Grounder"));
+        assert!(rows.iter().any(|r| r.group == "LLM Backend" && r.label == "Voice STT"));
     }
 
     #[cfg(not(windows))]

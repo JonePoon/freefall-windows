@@ -39,7 +39,11 @@ use crate::{
     demo,
     ink::Tone,
     llm::{
-        AgentMode, LlmConfig, LlmProviderKind, PROVIDER_PRESETS, SttConfig, config::redact_secret,
+        AgentMode, LlmConfig, LlmProviderKind, PROVIDER_PRESETS, SttConfig,
+        config::{
+            GrounderConfig, STT_PRESETS, SttBackendKind, find_preset, find_stt_preset,
+            redact_secret,
+        },
     },
     options::{BarTheme, Mode, Monitors, Options, PortalInputMode, WakeConfig},
     protocol::{ProbeReport, ProbeSeverity, Screen, Trace},
@@ -643,9 +647,10 @@ pub enum BarAction {
     CancelSignIn,
     SignOut,
     RefreshAuth,
-    TestLlmConnection(LlmConfig),
+    TestLlmConnection(Box<LlmConfig>),
     StartVoiceDictation,
     StopVoiceDictation,
+    PreviewSpeak(String),
     Shutdown,
 }
 
@@ -755,6 +760,7 @@ pub struct SettingsEditor {
     pub llm: LlmConfig,
     pub stt: SttConfig,
     pub show_api_key: bool,
+    pub show_grounder_api_key: bool,
     pub show_stt_api_key: bool,
     pub llm_test_state: LlmTestState,
     pub(crate) actions: Actions,
@@ -824,6 +830,7 @@ impl SettingsEditor {
             llm: cfg.llm.clone().unwrap_or_default(),
             stt: cfg.stt.clone().unwrap_or_default(),
             show_api_key: false,
+            show_grounder_api_key: false,
             show_stt_api_key: false,
             llm_test_state: LlmTestState::Idle,
             editing_action: None,
@@ -1275,6 +1282,7 @@ enum BarEvent {
     VoiceDictationState(VoiceDictationState),
     VoiceDictationText(String),
     VoiceDictationError(String),
+    PreviewSpeakResult(std::result::Result<(), String>),
     /// Another `freefall --bar` launch asked this instance to show and focus its window.
     Activate,
     /// Action triggered from the desktop system tray icon or menu.
@@ -1929,7 +1937,13 @@ impl BarState {
 
     pub fn request_llm_test(&mut self) -> BarAction {
         self.settings.llm_test_state = LlmTestState::Testing;
-        BarAction::TestLlmConnection(self.settings.llm.clone())
+        BarAction::TestLlmConnection(Box::new(self.settings.llm.clone()))
+    }
+
+    pub fn request_preview_speak(&mut self) -> BarAction {
+        self.status_line = "正在试听语音播报…".into();
+        self.status_tone = Tone::Info;
+        BarAction::PreviewSpeak("你好，我是 Landdive 桌面助手，语音播报已就绪。".into())
     }
 
     pub fn toggle_voice_dictation(&mut self) -> Option<BarAction> {
@@ -2543,6 +2557,17 @@ impl BarState {
                     self.status_line = format!("语音已识别：{trimmed}");
                     self.status_tone = Tone::Info;
                     self.push_log(LogKind::Status, format!("语音转文字: {trimmed}"));
+                    if self.connection == ConnectionState::Disconnected
+                        && self.uses_custom_llm()
+                        && self.active_llm_config().is_ready()
+                        && let Some(action) = self.submit_prompt()
+                    {
+                        self.status_line = format!("已自动发送语音指令：{trimmed}");
+                        return Some(TrayCommandEffect {
+                            action: Some(action),
+                            ..TrayCommandEffect::none()
+                        });
+                    }
                 }
             }
             BarEvent::VoiceDictationError(err) => {
@@ -2552,6 +2577,19 @@ impl BarState {
                 self.status_tone = Tone::Error;
                 self.push_log(LogKind::Error, msg);
             }
+            BarEvent::PreviewSpeakResult(outcome) => match outcome {
+                Ok(()) => {
+                    self.status_line = "语音播报试听完成".into();
+                    self.status_tone = Tone::Info;
+                    self.push_log(LogKind::Status, "语音播报试听完成");
+                }
+                Err(err) => {
+                    let msg = format!("语音播报试听失败: {err}");
+                    self.status_line = msg.clone();
+                    self.status_tone = Tone::Error;
+                    self.push_log(LogKind::Error, msg);
+                }
+            },
             BarEvent::Activate => return Some(self.handle_activate()),
             BarEvent::Tray(cmd) => return Some(self.handle_tray_command(cmd)),
             #[cfg(target_os = "linux")]
@@ -3415,12 +3453,14 @@ fn spawn_driver(
                         BarAction::RunDiagnostics => {
                             let wake_model_dir = base_opts.wake_config().model_dir;
                             let llm = base_opts.llm_config();
+                            let stt = base_opts.stt_config();
                             let events = events.clone();
                             let repaint = repaint.clone();
                             tokio::spawn(async move {
-                                let report = crate::protocol::probe_report_with_llm(
+                                let report = crate::protocol::probe_report_with_llm_and_stt(
                                     wake_model_dir.as_deref(),
                                     &llm,
+                                    &stt,
                                 )
                                 .await;
                                 emit(
@@ -3517,6 +3557,7 @@ fn spawn_driver(
                             let tx = events.clone();
                             let wake_ui = repaint.clone();
                             tokio::spawn(async move {
+                                let cfg = *cfg;
                                 let secret = cfg.resolve_api_key();
                                 let outcome = match crate::llm::client::LlmClient::new(cfg) {
                                     Ok(client) => client.test_connection().await.map_err(|e| {
@@ -3611,6 +3652,16 @@ fn spawn_driver(
                                         );
                                     }
                                 }
+                            });
+                        }
+                        BarAction::PreviewSpeak(text) => {
+                            let tx = events.clone();
+                            let wake_ui = repaint.clone();
+                            tokio::spawn(async move {
+                                let outcome = crate::readback::preview_speak(&text)
+                                    .await
+                                    .map_err(|e| format!("{e:#}"));
+                                emit(&tx, &wake_ui, BarEvent::PreviewSpeakResult(outcome));
                             });
                         }
                         BarAction::Shutdown => {
@@ -4468,6 +4519,54 @@ impl BarApp {
             });
     }
 
+    fn onboarding_card_ui(ui: &mut egui::Ui, p: &Palette, clickable: bool) -> bool {
+        let mut clicked = false;
+        let fill = if p.dark {
+            Color32::from_rgb(20, 44, 68)
+        } else {
+            Color32::from_rgb(232, 244, 255)
+        };
+        let stroke = if p.dark {
+            Color32::from_rgb(56, 130, 196)
+        } else {
+            Color32::from_rgb(138, 192, 245)
+        };
+        Frame::new()
+            .fill(fill)
+            .stroke(Stroke::new(1.0, stroke))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(10, 7))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "快速上手：① 点选下方厂商预设 → ② 粘贴 API Key（或选本地 Ollama 免密）→ ③ 点击「测试连接」通过即可操控桌面",
+                            )
+                            .size(11.5)
+                            .color(p.accent),
+                        )
+                        .wrap(),
+                    );
+                    if clickable
+                        && button(
+                            ui,
+                            "去配置模型 →",
+                            p.primary_tint(),
+                            Lead::None,
+                            true,
+                            ButtonSpec::CHIP,
+                        )
+                        .clicked()
+                    {
+                        clicked = true;
+                    }
+                });
+            });
+        clicked
+    }
+
     fn expanded_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, now: Instant) {
         let p = self.palette;
         let header = ui.horizontal(|ui| {
@@ -4485,9 +4584,9 @@ impl BarApp {
             let mut drag_left = mode_resp.rect.right();
             if self.state.has_session_context() || self.state.session_context_dirty() {
                 let (label, tint) = if self.state.session_context_dirty() {
-                    ("Context modified", p.warning_tint())
+                    ("上下文已修改", p.warning_tint())
                 } else {
-                    ("Context active", p.accent_tint())
+                    ("上下文生效中", p.accent_tint())
                 };
                 let badge = button(
                     ui,
@@ -4527,17 +4626,31 @@ impl BarApp {
             self.confirm_banner_ui(ui);
         }
 
+        // First-launch onboarding banner when custom LLM is not yet configured (hides once ready
+        // or when already inside Settings -> 模型与大脑 where the card is rendered inline).
+        let in_llm_tab = self.state.pane == Some(BarPane::Settings)
+            && self.state.settings.tab == SettingsTab::Llm;
+        if self.state.uses_custom_llm()
+            && !self.state.active_llm_config().is_ready()
+            && !in_llm_tab
+            && Self::onboarding_card_ui(ui, &p, true)
+        {
+            self.state.settings.tab = SettingsTab::Llm;
+            self.set_pane(ctx, Some(BarPane::Settings));
+        }
+
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let can_send = !self.state.prompt_draft.trim().is_empty();
                 let send =
-                    action_button(ui, &p, "Send", p.primary_tint(), can_send, ButtonSpec::SEND);
+                    action_button(ui, &p, "发送", p.primary_tint(), can_send, ButtonSpec::SEND);
                 #[cfg(windows)]
                 if self.state.uses_custom_llm() {
+                    let stt_label = self.state.active_stt_config().display_label();
                     let (voice_label, voice_tint, voice_lead, voice_enabled, voice_hint) =
                         match self.state.voice_dictation {
                             VoiceDictationState::Idle => (
-                                "Voice",
+                                "语音",
                                 p.secondary_tint(),
                                 Lead::Mic {
                                     on: false,
@@ -4545,21 +4658,23 @@ impl BarApp {
                                     meter_color: p.accent,
                                 },
                                 true,
-                                "点击开始录音，再点停止并调用 STT 转文字发送给当前模型",
+                                format!(
+                                    "点击开始录音，再点停止并转文字发送（当前引擎：{stt_label}）"
+                                ),
                             ),
                             VoiceDictationState::Recording => (
                                 "停止录音",
                                 p.danger_tint(),
                                 Lead::Stop,
                                 true,
-                                "正在录音… 点击停止并转文字",
+                                "正在录音… 再次点击停止并自动转文字发送".to_owned(),
                             ),
                             VoiceDictationState::Transcribing => (
                                 "转写中…",
                                 p.warning_tint(),
                                 Lead::Spinner,
                                 false,
-                                "正在调用语音转文字接口…",
+                                format!("正在使用 {stt_label} 转写语音…"),
                             ),
                         };
                     let voice_btn = button(
@@ -4580,7 +4695,7 @@ impl BarApp {
                 let prompt_hint = if self.state.uses_custom_llm() {
                     "输入指令操控桌面…（Enter 连接或发送）"
                 } else {
-                    "Ask Skydive… (Enter to connect or send)"
+                    "向 Skydive 发送指令…（Enter 连接或发送）"
                 };
                 self.prompt_field(ui, prompt_hint, send.clicked());
             });
@@ -4633,7 +4748,7 @@ impl BarApp {
                     self.set_pane(ctx, Some(BarPane::Settings));
                 }
 
-                let mode_label = format!("Mode: {}", active_llm.agent_mode.short_label());
+                let mode_label = format!("模式: {}", active_llm.agent_mode.short_label());
                 let mode_tint = match active_llm.agent_mode {
                     AgentMode::Drive => p.accent_tint(),
                     AgentMode::Guide => p.ok_tint(),
@@ -4661,11 +4776,11 @@ impl BarApp {
                     ui,
                     &p,
                     &mut self.state.system_audio,
-                    "System audio",
+                    "系统音频",
                     !session_running && self.state.base_opts.audio_input.is_none(),
                     false,
                 )
-                .on_hover_text("Share all playback, including calls and notifications, on the next Connect or Wake. Wake always includes the microphone. On one track, speech replaces playback.")
+                .on_hover_text("连接或唤醒时共享系统桌面播放音频")
                 .clicked();
             }
 
@@ -4674,7 +4789,7 @@ impl BarApp {
                 ui,
                 &p,
                 &mut wake_selected,
-                "Wake",
+                "唤醒词",
                 true,
                 self.state.wake_word && !self.state.wake_ready,
             )
@@ -4690,14 +4805,14 @@ impl BarApp {
                 ui,
                 &p,
                 &mut self.state.overlay,
-                if actions { "Overlay + @ff" } else { "Overlay" },
+                if actions { "画布 + @ff" } else { "透明画布" },
                 !session_running && overlay_supported,
                 false,
             )
             .on_hover_text(if actions {
-                "Click-through desktop ink overlay and configured @ff actions"
+                "开启点击穿透透明画布与 @ff 快捷动作"
             } else {
-                "Click-through desktop ink overlay"
+                "开启点击穿透桌面透明标注画布"
             });
             prefs_changed |= overlay_btn.clicked();
 
@@ -4746,7 +4861,7 @@ impl BarApp {
                 let clear = action_button(
                     ui,
                     &p,
-                    "Clear overlay",
+                    "清空画布",
                     p.secondary_tint(),
                     true,
                     ButtonSpec::CHIP,
@@ -4758,13 +4873,13 @@ impl BarApp {
                 let test = action_button(
                     ui,
                     &p,
-                    "Test overlay",
+                    "测试画布",
                     p.accent_tint(),
                     self.state.overlay,
                     ButtonSpec::CHIP,
                 );
                 if test
-                    .on_hover_text("Draw a local sample click-through ink box & label")
+                    .on_hover_text("在桌面绘制本地示例点击穿透标注框与文字卡片")
                     .clicked()
                 {
                     self.dispatch(BarAction::TestOverlay {
@@ -4774,13 +4889,9 @@ impl BarApp {
 
                 if let Some(visible) = self.state.live_overlay {
                     let (label, tint, hint) = if visible {
-                        (
-                            "Hide ink",
-                            p.secondary_tint(),
-                            "Hide overlay ink without erasing drawings",
-                        )
+                        ("隐藏画布", p.secondary_tint(), "暂时隐藏透明画布但不擦除标注")
                     } else {
-                        ("Show ink", p.warning_tint(), "Show hidden overlay ink")
+                        ("显示画布", p.warning_tint(), "重新显示隐藏的透明标注画布")
                     };
                     let vis_btn = button(
                         ui,
@@ -4824,7 +4935,7 @@ impl BarApp {
             };
             let context_btn = button(
                 ui,
-                "Context",
+                "上下文",
                 context_tint,
                 Lead::Chevron {
                     open: self.state.pane == Some(BarPane::Context),
@@ -4832,9 +4943,7 @@ impl BarApp {
                 true,
                 ButtonSpec::GHOST,
             )
-            .on_hover_text(
-                "Add temporary, session-scoped notes and guardrails (not saved to config.toml)",
-            );
+            .on_hover_text("添加当前会话临时备注与规则约束（不会写入 config.toml）");
             if has_ctx || ctx_dirty {
                 let dot_color = if ctx_dirty { p.amber } else { p.accent };
                 ui.painter().circle_filled(
@@ -4847,18 +4956,18 @@ impl BarApp {
                 self.toggle_pane(ctx, BarPane::Context);
             }
 
-            let log_label = format!("Log ({})", self.state.logs.len());
+            let log_label = format!("日志 ({})", self.state.logs.len());
             for (pane, label, hint) in [
                 (
                     BarPane::Planner,
-                    "Planner",
-                    "Direct Skydive, read reports and adjust reviews",
+                    "规划器",
+                    "查看规划器进度汇报并调整复盘间隔",
                 ),
-                (BarPane::Log, log_label.as_str(), "Open the session log"),
+                (BarPane::Log, log_label.as_str(), "打开当前会话日志"),
                 (
                     BarPane::Settings,
-                    "Settings",
-                    "Edit defaults saved to config.toml",
+                    "设置",
+                    "配置大模型、免费语音输入/播报与系统默认参数",
                 ),
             ] {
                 let open = self.state.pane == Some(pane);
@@ -4885,9 +4994,9 @@ impl BarApp {
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let stop_hint = if self.state.wake_word {
-                    format!("Esc Esc or “{}”", wake_cfg.primary_stop_phrase())
+                    format!("连按两次 Esc 或“{}”停止", wake_cfg.primary_stop_phrase())
                 } else {
-                    "Esc Esc stops".to_owned()
+                    "连按两次 Esc 急停".to_owned()
                 };
                 ui.label(RichText::new(stop_hint).size(11.0).color(p.faint));
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -5210,6 +5319,7 @@ impl BarApp {
         let mut trigger_refresh_monitors = false;
         let mut refresh_audio = false;
         let mut trigger_llm_test = false;
+        let mut trigger_preview_speak = false;
 
         Frame::new()
             .fill(p.log_bg)
@@ -5221,16 +5331,16 @@ impl BarApp {
 
                 // Tab bar + Reload + Save status
                 ui.horizontal_wrapped(|ui| {
-                    let actions_label = format!("Actions ({})", self.state.settings.actions.len());
+                    let actions_label = format!("快捷动作 ({})", self.state.settings.actions.len());
                     let tabs = [
-                        (SettingsTab::Llm, "Model / LLM"),
-                        (SettingsTab::General, "General"),
-                        (SettingsTab::Account, "Account"),
-                        (SettingsTab::Audio, "Audio"),
-                        (SettingsTab::Wake, "Wake"),
+                        (SettingsTab::Llm, "模型与大脑"),
+                        (SettingsTab::General, "通用"),
+                        (SettingsTab::Account, "账号"),
+                        (SettingsTab::Audio, "语音与播报"),
+                        (SettingsTab::Wake, "唤醒词"),
                         (SettingsTab::Actions, actions_label.as_str()),
-                        (SettingsTab::Planner, "Planner"),
-                        (SettingsTab::Diagnostics, "Diagnostics"),
+                        (SettingsTab::Planner, "规划器"),
+                        (SettingsTab::Diagnostics, "诊断"),
                     ];
                     for (tab, label) in tabs {
                         let active = self.state.settings.tab == tab;
@@ -5247,51 +5357,37 @@ impl BarApp {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if self.state.settings.tab == SettingsTab::Diagnostics {
                             if self.state.diagnostics.running {
-                                ui.label(RichText::new("Checking…").size(11.0).color(p.amber));
+                                ui.label(RichText::new("检测中…").size(11.0).color(p.amber));
                             } else if let Some(report) = &self.state.diagnostics.report {
                                 let counts = report.counts();
                                 let (summary, color) = if counts.error > 0 {
-                                    (
-                                        format!(
-                                            "{} error{}",
-                                            counts.error,
-                                            if counts.error == 1 { "" } else { "s" }
-                                        ),
-                                        p.red_text,
-                                    )
+                                    (format!("{} 项错误", counts.error), p.red_text)
                                 } else if counts.warn > 0 {
-                                    (
-                                        format!(
-                                            "{} warning{}",
-                                            counts.warn,
-                                            if counts.warn == 1 { "" } else { "s" }
-                                        ),
-                                        p.amber,
-                                    )
+                                    (format!("{} 项警告", counts.warn), p.amber)
                                 } else {
-                                    ("All checks OK".into(), p.ok)
+                                    ("全部通过".into(), p.ok)
                                 };
                                 ui.label(RichText::new(summary).size(11.0).color(color));
                             }
                         } else {
                             let reload = button(
                                 ui,
-                                "Reload",
+                                "重新加载",
                                 p.ghost_tint(),
                                 Lead::None,
                                 true,
                                 ButtonSpec::GHOST,
                             )
-                            .on_hover_text("Reload settings from disk");
+                            .on_hover_text("从磁盘重新读取配置文件");
                             if reload.clicked() {
                                 trigger_reload = true;
                             }
 
                             let (status_text, status_color) = match &self.state.settings.status {
-                                SaveStatus::Clean => ("Auto-save on", p.faint),
-                                SaveStatus::Pending => ("Saving…", p.amber),
-                                SaveStatus::Saved => ("Saved", p.accent),
-                                SaveStatus::Error(_) => ("Not saved", p.red_text),
+                                SaveStatus::Clean => ("自动保存", p.faint),
+                                SaveStatus::Pending => ("保存中…", p.amber),
+                                SaveStatus::Saved => ("已保存", p.accent),
+                                SaveStatus::Error(_) => ("未保存", p.red_text),
                             };
                             ui.label(RichText::new(status_text).size(11.0).color(status_color));
                         }
@@ -5305,7 +5401,7 @@ impl BarApp {
                         let note = match &self.state.settings.loaded_from {
                             Some(loaded) if loaded != path => {
                                 format!(
-                                    "Loaded from {} — edits save to {short}",
+                                    "已加载 {} — 修改将保存至 {short}",
                                     display_path(loaded)
                                 )
                             }
@@ -5318,11 +5414,9 @@ impl BarApp {
                     if !cli_overrides.is_empty() {
                         let list = cli_overrides.join(", ");
                         ui.label(
-                            RichText::new(format!(
-                                "This run uses command-line overrides ({list})."
-                            ))
-                            .size(11.0)
-                            .color(p.amber),
+                            RichText::new(format!("本次启动包含命令行临时覆盖参数（{list}）。"))
+                                .size(11.0)
+                                .color(p.amber),
                         );
                     }
                     if let SaveStatus::Error(err) = &self.state.settings.status {
@@ -5372,7 +5466,9 @@ impl BarApp {
                                     ui,
                                     &p,
                                     &mut save_immediate,
+                                    &mut mark_debounced,
                                     &mut refresh_audio,
+                                    &mut trigger_preview_speak,
                                 );
                             }
                             SettingsTab::Wake => {
@@ -5426,6 +5522,10 @@ impl BarApp {
             let action = self.state.request_llm_test();
             self.dispatch(action);
         }
+        if trigger_preview_speak {
+            let action = self.state.request_preview_speak();
+            self.dispatch(action);
+        }
     }
 
     fn settings_llm_tab(
@@ -5437,7 +5537,13 @@ impl BarApp {
         trigger_llm_test: &mut bool,
     ) {
         let mut jump_to_account = false;
+        let mut jump_to_audio = false;
         let s = &mut self.state.settings;
+
+        // First-launch 3-step onboarding card (auto-hides once ready).
+        if !s.llm.is_skydive() && !s.llm.is_ready() {
+            Self::onboarding_card_ui(ui, p, false);
+        }
 
         // 1. Provider presets
         ui.label(
@@ -5684,7 +5790,7 @@ impl BarApp {
             let (btn_label, btn_tint, btn_lead) = if testing {
                 ("测试中…", p.warning_tint(), Lead::Spinner)
             } else {
-                ("Test Connection", p.primary_tint(), Lead::None)
+                ("测试连接", p.primary_tint(), Lead::None)
             };
             if button(ui, btn_label, btn_tint, btn_lead, !testing, ButtonSpec::CHIP)
                 .on_hover_text("向当前配置的视觉模型发送一条轻量探测请求，验证连通性与鉴权")
@@ -5761,17 +5867,32 @@ impl BarApp {
             }
         });
 
-        // 7. Windows UIA + Safety + Max steps + Image width
+        // 7. Split-architecture switches: Instant + UIA #N + Dangerous Confirmation
+        ui.horizontal_wrapped(|ui| {
+            if toggle_chip(
+                ui,
+                p,
+                &mut s.llm.instant_commands,
+                "零模型瞬间命令（1ms 本地执行打开应用/滚屏/复制粘贴，0 费用）",
+                true,
+                false,
+            )
+            .on_hover_text("简单单步命令直接由本地毫秒级规则执行，不消耗大模型 Token")
+            .clicked()
+            {
+                *save_immediate = true;
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             if toggle_chip(
                 ui,
                 p,
                 &mut s.llm.uia_enabled,
-                "Windows UI Automation (UIA) 控件感知",
+                "Windows UIA 控件感知与 #N 编号直点（小模型命中率大幅提升）",
                 true,
                 false,
             )
-            .on_hover_text("抓取前台窗口 UIA 控件树坐标辅助视觉定位（自动跳过密码框）")
+            .on_hover_text("抓取前台窗口 UIA 控件树及编号中心坐标，支持 #N 精确直点（自动跳过密码框）")
             .clicked()
             {
                 *save_immediate = true;
@@ -5790,6 +5911,187 @@ impl BarApp {
                 *save_immediate = true;
             }
         });
+
+        // 8. Optional Dual-Model Grounder collapsible panel
+        ui.collapsing(
+            RichText::new("双模型定位器 Grounder（可选：用小视觉模型专精找坐标）")
+                .size(12.0)
+                .color(p.text),
+            |ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                let mut grounder_enabled = s.llm.grounder.as_ref().is_some_and(|g| g.enabled);
+                ui.horizontal_wrapped(|ui| {
+                    if toggle_chip(
+                        ui,
+                        p,
+                        &mut grounder_enabled,
+                        "启用双模型定位器",
+                        true,
+                        false,
+                    )
+                    .on_hover_text("启用后，主模型只管规划目标描述，由独立轻量视觉模型负责查找像素坐标")
+                    .clicked()
+                    {
+                        if grounder_enabled {
+                            let g = s.llm.grounder.get_or_insert_with(GrounderConfig::default);
+                            g.enabled = true;
+                        } else if let Some(g) = &mut s.llm.grounder {
+                            g.enabled = false;
+                        }
+                        *save_immediate = true;
+                    }
+                    ui.label(
+                        RichText::new("可选加速提准：推荐 Ollama qwen2.5vl:7b 或通义千问 VL")
+                            .size(11.0)
+                            .color(p.muted),
+                    );
+                });
+
+                if grounder_enabled {
+                    let g = s.llm.grounder.get_or_insert_with(GrounderConfig::default);
+                    g.enabled = true;
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("快捷预设").size(11.5).color(p.muted));
+                        for (preset_id, label, model_override) in [
+                            ("ollama", "Ollama 本地 (qwen2.5vl:7b)", Some("qwen2.5vl:7b")),
+                            ("qwen", "通义千问 VL", Some("qwen2.5-vl-7b-instruct")),
+                            ("siliconflow", "硅基流动 VL", Some("Qwen/Qwen2.5-VL-7B-Instruct")),
+                            ("openrouter", "OpenRouter", None),
+                            ("custom", "自定义", None),
+                        ] {
+                            let selected = g.preset.eq_ignore_ascii_case(preset_id);
+                            let tint = if selected {
+                                p.accent_tint()
+                            } else {
+                                p.off_tint()
+                            };
+                            if button(ui, label, tint, Lead::None, true, ButtonSpec::CHIP).clicked()
+                            {
+                                g.apply_preset(preset_id);
+                                if let Some(m) = model_override {
+                                    g.model = m.to_owned();
+                                }
+                                *save_immediate = true;
+                            }
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Base URL").size(11.5).color(p.muted));
+                        let paste_w = 50.0;
+                        let field_w = (ui.available_width() - paste_w - 6.0).max(120.0);
+                        let resp = ui.add_sized(
+                            Vec2::new(field_w, 22.0),
+                            TextEdit::singleline(&mut g.base_url)
+                                .font(FontId::monospace(11.5))
+                                .hint_text(
+                                    RichText::new("http://127.0.0.1:11434/v1").color(p.faint),
+                                ),
+                        );
+                        if resp.changed() {
+                            if let Some(preset) = find_preset(&g.preset)
+                                && !preset.base_url.eq_ignore_ascii_case(g.base_url.trim())
+                                && g.provider == LlmProviderKind::OpenAiCompatible
+                            {
+                                g.preset = "custom".to_owned();
+                            }
+                            *mark_debounced = true;
+                        }
+                        if resp.lost_focus() && s.dirty_since.is_some() {
+                            *save_immediate = true;
+                        }
+                        if button(ui, "粘贴", p.secondary_tint(), Lead::None, true, ButtonSpec::CHIP)
+                            .on_hover_text("从剪贴板粘贴定位器 Base URL")
+                            .clicked()
+                            && let Some(text) = read_clipboard_text()
+                        {
+                            g.base_url = text.trim().to_owned();
+                            *save_immediate = true;
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Model").size(11.5).color(p.muted));
+                        let paste_w = 50.0;
+                        let field_w = (ui.available_width() - paste_w - 6.0).max(120.0);
+                        let resp = ui.add_sized(
+                            Vec2::new(field_w, 22.0),
+                            TextEdit::singleline(&mut g.model)
+                                .font(FontId::monospace(11.5))
+                                .hint_text(RichText::new("qwen2.5vl:7b").color(p.faint)),
+                        );
+                        if resp.changed() {
+                            *mark_debounced = true;
+                        }
+                        if resp.lost_focus() && s.dirty_since.is_some() {
+                            *save_immediate = true;
+                        }
+                        if button(ui, "粘贴", p.secondary_tint(), Lead::None, true, ButtonSpec::CHIP)
+                            .on_hover_text("从剪贴板粘贴定位器模型名称")
+                            .clicked()
+                            && let Some(text) = read_clipboard_text()
+                        {
+                            g.model = text.trim().to_owned();
+                            *save_immediate = true;
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("API Key").size(11.5).color(p.muted));
+                        let buttons_w = 128.0;
+                        let field_w = (ui.available_width() - buttons_w - 10.0).max(120.0);
+                        let resp = ui.add_sized(
+                            Vec2::new(field_w, 22.0),
+                            TextEdit::singleline(&mut g.api_key)
+                                .password(!s.show_grounder_api_key)
+                                .font(FontId::monospace(11.5))
+                                .hint_text(
+                                    RichText::new("本地 Ollama 免填；云端可粘贴或读环境变量")
+                                        .color(p.faint),
+                                ),
+                        );
+                        if resp.changed() {
+                            *mark_debounced = true;
+                        }
+                        if resp.lost_focus() && s.dirty_since.is_some() {
+                            *save_immediate = true;
+                        }
+                        if button(ui, "粘贴", p.secondary_tint(), Lead::None, true, ButtonSpec::CHIP)
+                            .on_hover_text("从剪贴板粘贴定位器 API Key")
+                            .clicked()
+                            && let Some(text) = read_clipboard_text()
+                        {
+                            g.api_key = text.trim().to_owned();
+                            *save_immediate = true;
+                        }
+                        if button(
+                            ui,
+                            if s.show_grounder_api_key { "隐藏" } else { "显示" },
+                            p.secondary_tint(),
+                            Lead::Eye {
+                                visible: s.show_grounder_api_key,
+                            },
+                            true,
+                            ButtonSpec::CHIP,
+                        )
+                        .clicked()
+                        {
+                            s.show_grounder_api_key = !s.show_grounder_api_key;
+                        }
+                    });
+
+                    let (g_status, g_color) = if g.is_ready() {
+                        ("✓ 定位器已就绪", p.ok)
+                    } else if g.base_url.trim().is_empty() || g.model.trim().is_empty() {
+                        ("请补全 Base URL 与 Model", p.amber)
+                    } else {
+                        ("需要填写 API Key 或切换本地地址", p.amber)
+                    };
+                    ui.label(RichText::new(g_status).size(11.0).color(g_color));
+                }
+            },
+        );
 
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("最大步数").size(12.0).color(p.muted));
@@ -5847,117 +6149,32 @@ impl BarApp {
             }
         });
 
-        // 8. Speech-to-Text (STT) configuration card
-        Frame::new()
-            .fill(p.panel)
-            .stroke(Stroke::new(1.0, p.border))
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(Margin::symmetric(8, 6))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new("语音转文字 (STT · Whisper 兼容)")
-                            .size(12.0)
-                            .strong()
-                            .color(p.text),
-                    );
-                    if toggle_chip(ui, p, &mut s.stt.enabled, "启用 STT", true, false)
-                        .on_hover_text("开启后在展开条点击 Voice 按钮即可录音并转文字发给第三方 LLM")
-                        .clicked()
-                    {
-                        *save_immediate = true;
-                    }
-                    ui.label(
-                        RichText::new("可用于第三方 LLM 语音输入（留空 Key 则复用上方 LLM Key）")
-                            .size(11.0)
-                            .color(p.muted),
-                    );
-                });
-
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("STT URL").size(11.5).color(p.muted));
-                    let resp = ui.add_sized(
-                        Vec2::new(ui.available_width(), 22.0),
-                        TextEdit::singleline(&mut s.stt.base_url)
-                            .font(FontId::monospace(11.5))
-                            .hint_text(RichText::new("https://api.openai.com/v1").color(p.faint)),
-                    );
-                    if resp.changed() {
-                        *mark_debounced = true;
-                    }
-                    if resp.lost_focus() && s.dirty_since.is_some() {
-                        *save_immediate = true;
-                    }
-                });
-
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Model").size(11.5).color(p.muted));
-                    let m_resp = ui.add_sized(
-                        Vec2::new(180.0, 22.0),
-                        TextEdit::singleline(&mut s.stt.model)
-                            .font(FontId::monospace(11.5))
-                            .hint_text(RichText::new("whisper-1").color(p.faint)),
-                    );
-                    if m_resp.changed() {
-                        *mark_debounced = true;
-                    }
-                    if m_resp.lost_focus() && s.dirty_since.is_some() {
-                        *save_immediate = true;
-                    }
-
-                    ui.label(RichText::new("Language").size(11.5).color(p.muted));
-                    let l_resp = ui.add_sized(
-                        Vec2::new(72.0, 22.0),
-                        TextEdit::singleline(&mut s.stt.language)
-                            .font(FontId::monospace(11.5))
-                            .hint_text(RichText::new("zh").color(p.faint)),
-                    );
-                    if l_resp.changed() {
-                        *mark_debounced = true;
-                    }
-                    if l_resp.lost_focus() && s.dirty_since.is_some() {
-                        *save_immediate = true;
-                    }
-                });
-
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("STT Key").size(11.5).color(p.muted));
-                    let toggle_w = 64.0;
-                    let key_w = (ui.available_width() - toggle_w - 6.0).max(120.0);
-                    let k_resp = ui.add_sized(
-                        Vec2::new(key_w, 22.0),
-                        TextEdit::singleline(&mut s.stt.api_key)
-                            .password(!s.show_stt_api_key)
-                            .font(FontId::monospace(11.5))
-                            .hint_text(
-                                RichText::new("可选；留空则按 STT 环境变量或上方 LLM API Key 回退")
-                                    .color(p.faint),
-                            ),
-                    );
-                    if k_resp.changed() {
-                        *mark_debounced = true;
-                    }
-                    if k_resp.lost_focus() && s.dirty_since.is_some() {
-                        *save_immediate = true;
-                    }
-                    if button(
-                        ui,
-                        if s.show_stt_api_key { "隐藏" } else { "显示" },
-                        p.secondary_tint(),
-                        Lead::Eye {
-                            visible: s.show_stt_api_key,
-                        },
-                        true,
-                        ButtonSpec::CHIP,
-                    )
-                    .clicked()
-                    {
-                        s.show_stt_api_key = !s.show_stt_api_key;
-                    }
-                });
-            });
+        // Shortcut hint to the upgraded 语音与播报 tab
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "当前免费语音引擎：{}",
+                    s.stt.display_label()
+                ))
+                .size(11.5)
+                .color(p.muted),
+            );
+            if button(
+                ui,
+                "前往「语音与播报」设置 →",
+                p.ghost_tint(),
+                Lead::None,
+                true,
+                ButtonSpec::CHIP,
+            )
+            .clicked()
+            {
+                jump_to_audio = true;
+            }
+        });
+        if jump_to_audio {
+            s.tab = SettingsTab::Audio;
+        }
     }
 
     fn settings_general_tab(
@@ -6563,34 +6780,295 @@ impl BarApp {
         ui: &mut egui::Ui,
         p: &Palette,
         save_immediate: &mut bool,
+        mark_debounced: &mut bool,
         refresh_audio: &mut bool,
+        trigger_preview_speak: &mut bool,
     ) {
         let s = &mut self.state.settings;
         let audio_devices = &self.state.audio_devices;
         let loading_devices = self.state.audio_devices_loading;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Audio defaults").size(12.0).color(p.muted));
-            if toggle_chip(ui, p, &mut s.mic, "Mic", true, false)
-                .on_hover_text("Enable microphone by default on Connect")
+
+        // 1. Free Speech-to-Text (Voice Input -> Auto-send to LLM)
+        Frame::new()
+            .fill(p.panel)
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("免费语音输入（语音转文字 → 自动发给 LLM）")
+                            .size(12.0)
+                            .strong()
+                            .color(p.text),
+                    );
+                    if toggle_chip(ui, p, &mut s.stt.enabled, "启用语音转文字", true, false)
+                        .on_hover_text("开启后，点主界面「语音」按钮录音结束即自动识别并发送")
+                        .clicked()
+                    {
+                        *save_immediate = true;
+                    }
+                });
+
+                ui.horizontal_wrapped(|ui| {
+                    for preset in STT_PRESETS {
+                        let selected = s.stt.preset.eq_ignore_ascii_case(preset.id)
+                            && s.stt.backend == preset.backend;
+                        let tint = if selected {
+                            p.accent_tint()
+                        } else {
+                            p.off_tint()
+                        };
+                        let hint = if preset.backend == SttBackendKind::WindowsNative {
+                            "微软系统内置离线语音识别，零 API Key、零费用".to_owned()
+                        } else {
+                            format!("{} · 模型: {}", preset.base_url, preset.default_model)
+                        };
+                        if button(ui, preset.label, tint, Lead::None, true, ButtonSpec::CHIP)
+                            .on_hover_text(hint)
+                            .clicked()
+                        {
+                            s.stt.apply_preset(preset.id);
+                            s.stt.enabled = true;
+                            *save_immediate = true;
+                        }
+                    }
+                });
+
+                if s.stt.backend == SttBackendKind::WindowsNative {
+                    ui.label(
+                        RichText::new(
+                            "✓ 使用微软系统内置离线语音识别（免 API Key，点主界面「语音」按钮即可说话）",
+                        )
+                        .size(11.5)
+                        .color(p.ok),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("识别语言").size(11.5).color(p.muted));
+                        let l_resp = ui.add_sized(
+                            Vec2::new(80.0, 22.0),
+                            TextEdit::singleline(&mut s.stt.language)
+                                .font(FontId::monospace(11.5))
+                                .hint_text(RichText::new("zh").color(p.faint)),
+                        );
+                        if l_resp.changed() {
+                            *mark_debounced = true;
+                        }
+                        if l_resp.lost_focus() && s.dirty_since.is_some() {
+                            *save_immediate = true;
+                        }
+                        ui.label(
+                            RichText::new("（zh / zh-CN / en）")
+                                .size(11.0)
+                                .color(p.faint),
+                        );
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Base URL").size(11.5).color(p.muted));
+                        let paste_w = 50.0;
+                        let field_w = (ui.available_width() - paste_w - 6.0).max(120.0);
+                        let resp = ui.add_sized(
+                            Vec2::new(field_w, 22.0),
+                            TextEdit::singleline(&mut s.stt.base_url)
+                                .font(FontId::monospace(11.5))
+                                .hint_text(
+                                    RichText::new("https://api.siliconflow.cn/v1").color(p.faint),
+                                ),
+                        );
+                        if resp.changed() {
+                            if let Some(preset) = find_stt_preset(&s.stt.preset)
+                                && !preset.base_url.eq_ignore_ascii_case(s.stt.base_url.trim())
+                            {
+                                s.stt.preset = "custom".to_owned();
+                            }
+                            *mark_debounced = true;
+                        }
+                        if resp.lost_focus() && s.dirty_since.is_some() {
+                            *save_immediate = true;
+                        }
+                        if button(ui, "粘贴", p.secondary_tint(), Lead::None, true, ButtonSpec::CHIP)
+                            .on_hover_text("从剪贴板粘贴 STT Base URL")
+                            .clicked()
+                            && let Some(text) = read_clipboard_text()
+                        {
+                            s.stt.base_url = text.trim().to_owned();
+                            *save_immediate = true;
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Model").size(11.5).color(p.muted));
+                        let m_resp = ui.add_sized(
+                            Vec2::new(190.0, 22.0),
+                            TextEdit::singleline(&mut s.stt.model)
+                                .font(FontId::monospace(11.5))
+                                .hint_text(RichText::new("whisper-1").color(p.faint)),
+                        );
+                        if m_resp.changed() {
+                            *mark_debounced = true;
+                        }
+                        if m_resp.lost_focus() && s.dirty_since.is_some() {
+                            *save_immediate = true;
+                        }
+                        if button(ui, "粘贴", p.secondary_tint(), Lead::None, true, ButtonSpec::CHIP)
+                            .on_hover_text("从剪贴板粘贴 STT 模型名称")
+                            .clicked()
+                            && let Some(text) = read_clipboard_text()
+                        {
+                            s.stt.model = text.trim().to_owned();
+                            *save_immediate = true;
+                        }
+
+                        ui.label(RichText::new("语言").size(11.5).color(p.muted));
+                        let l_resp = ui.add_sized(
+                            Vec2::new(64.0, 22.0),
+                            TextEdit::singleline(&mut s.stt.language)
+                                .font(FontId::monospace(11.5))
+                                .hint_text(RichText::new("zh").color(p.faint)),
+                        );
+                        if l_resp.changed() {
+                            *mark_debounced = true;
+                        }
+                        if l_resp.lost_focus() && s.dirty_since.is_some() {
+                            *save_immediate = true;
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("API Key").size(11.5).color(p.muted));
+                        let buttons_w = 128.0;
+                        let key_w = (ui.available_width() - buttons_w - 10.0).max(120.0);
+                        let k_resp = ui.add_sized(
+                            Vec2::new(key_w, 22.0),
+                            TextEdit::singleline(&mut s.stt.api_key)
+                                .password(!s.show_stt_api_key)
+                                .font(FontId::monospace(11.5))
+                                .hint_text(
+                                    RichText::new("本地 whisper.cpp 免填；云端可粘贴或读环境变量")
+                                        .color(p.faint),
+                                ),
+                        );
+                        if k_resp.changed() {
+                            *mark_debounced = true;
+                        }
+                        if k_resp.lost_focus() && s.dirty_since.is_some() {
+                            *save_immediate = true;
+                        }
+                        if button(ui, "粘贴", p.secondary_tint(), Lead::None, true, ButtonSpec::CHIP)
+                            .on_hover_text("从剪贴板粘贴 STT API Key")
+                            .clicked()
+                            && let Some(text) = read_clipboard_text()
+                        {
+                            s.stt.api_key = text.trim().to_owned();
+                            *save_immediate = true;
+                        }
+                        if button(
+                            ui,
+                            if s.show_stt_api_key { "隐藏" } else { "显示" },
+                            p.secondary_tint(),
+                            Lead::Eye {
+                                visible: s.show_stt_api_key,
+                            },
+                            true,
+                            ButtonSpec::CHIP,
+                        )
+                        .clicked()
+                        {
+                            s.show_stt_api_key = !s.show_stt_api_key;
+                        }
+                    });
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("环境变量名").size(11.5).color(p.muted));
+                        let env_resp = ui.add_sized(
+                            Vec2::new(170.0, 22.0),
+                            TextEdit::singleline(&mut s.stt.api_key_env)
+                                .font(FontId::monospace(11.5))
+                                .hint_text(RichText::new("SILICONFLOW_API_KEY").color(p.faint)),
+                        );
+                        if env_resp.changed() {
+                            *mark_debounced = true;
+                        }
+                        if env_resp.lost_focus() && s.dirty_since.is_some() {
+                            *save_immediate = true;
+                        }
+                        let stt_ready = s.stt.is_ready() || s.stt.resolve_api_key(&s.llm).is_some();
+                        let (status_txt, status_col) = if stt_ready {
+                            ("✓ 语音转文字已就绪", p.ok)
+                        } else {
+                            ("请填写 API Key 或切换免费离线预设", p.amber)
+                        };
+                        ui.label(RichText::new(status_txt).size(11.0).color(status_col));
+                    });
+                }
+            });
+
+        // 2. Free Speech Synthesis (AI Reply Readback via Windows SAPI)
+        Frame::new()
+            .fill(p.panel)
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                ui.label(
+                    RichText::new("免费语音播报（AI 回复朗读出来）")
+                        .size(12.0)
+                        .strong()
+                        .color(p.text),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    if toggle_chip(
+                        ui,
+                        p,
+                        &mut s.speak_labels,
+                        "语音播报 AI 回复 (Windows 免费 SAPI)",
+                        true,
+                        false,
+                    )
+                    .on_hover_text("启用后自动调用微软系统内置 SAPI 朗读 AI 回复与屏幕标注（免 Key 离线）")
+                    .clicked()
+                    {
+                        *save_immediate = true;
+                    }
+                    if action_button(
+                        ui,
+                        p,
+                        "试听播报",
+                        p.primary_tint(),
+                        true,
+                        ButtonSpec::CHIP,
+                    )
+                    .on_hover_text("立即调用本地系统语音试听播报效果")
+                    .clicked()
+                    {
+                        *trigger_preview_speak = true;
+                    }
+                });
+            });
+
+        // 3. General Audio Defaults & Device Picker
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("音频默认项").size(12.0).color(p.muted));
+            if toggle_chip(ui, p, &mut s.mic, "麦克风", true, false)
+                .on_hover_text("连接时默认开启麦克风")
                 .clicked()
             {
                 *save_immediate = true;
             }
             if cfg!(any(target_os = "linux", windows))
-                && toggle_chip(ui, p, &mut s.system_audio, "System audio", true, false)
-                    .on_hover_text("Share desktop playback by default on Connect or Wake")
+                && toggle_chip(ui, p, &mut s.system_audio, "系统音频", true, false)
+                    .on_hover_text("连接或唤醒时默认共享桌面播放音频")
                     .clicked()
             {
                 *save_immediate = true;
             }
-            if toggle_chip(ui, p, &mut s.play_audio, "Play audio", true, false)
-                .on_hover_text("Play incoming WebRTC audio through the selected speaker")
-                .clicked()
-            {
-                *save_immediate = true;
-            }
-            if toggle_chip(ui, p, &mut s.speak_labels, "Speak labels", true, false)
-                .on_hover_text("Read ink labels locally (eSpeak NG on Linux, SAPI on Windows)")
+            if toggle_chip(ui, p, &mut s.play_audio, "播放远程音频", true, false)
+                .on_hover_text("通过所选扬声器播放 WebRTC 音频（Skydive 模式）")
                 .clicked()
             {
                 *save_immediate = true;
@@ -6598,12 +7076,12 @@ impl BarApp {
         });
 
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Audio devices").size(12.0).color(p.muted));
+            ui.label(RichText::new("音频设备").size(12.0).color(p.muted));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = if loading_devices {
-                    "Refreshing…"
+                    "刷新中…"
                 } else {
-                    "Refresh"
+                    "刷新设备"
                 };
                 if button(
                     ui,
@@ -6613,7 +7091,7 @@ impl BarApp {
                     !loading_devices,
                     ButtonSpec::GHOST,
                 )
-                .on_hover_text("Re-scan available microphones and speakers")
+                .on_hover_text("重新扫描系统可用麦克风与扬声器")
                 .clicked()
                 {
                     *refresh_audio = true;
@@ -6625,7 +7103,7 @@ impl BarApp {
         if audio_device_picker(
             ui,
             p,
-            "Microphone",
+            "麦克风",
             "settings_mic_device",
             combo_width,
             &mut s.mic_device,
@@ -6636,7 +7114,7 @@ impl BarApp {
         if audio_device_picker(
             ui,
             p,
-            "Speaker",
+            "扬声器",
             "settings_speaker_device",
             combo_width,
             &mut s.speaker_device,
@@ -6650,11 +7128,9 @@ impl BarApp {
         }
 
         ui.label(
-            RichText::new(
-                "Changes save immediately to config.toml. Microphone changes restart wake-word listening and apply on the next connection.",
-            )
-            .size(11.5)
-            .color(p.muted),
+            RichText::new("修改自动保存到 config.toml；切换麦克风设备会在下次录音或连接时生效。")
+                .size(11.5)
+                .color(p.muted),
         );
 
         #[cfg(not(windows))]
@@ -7851,24 +8327,24 @@ fn primary_session_button(ui: &mut egui::Ui, p: &Palette, state: &BarState) -> e
         if state.sign_in.is_in_progress() {
             return button(
                 ui,
-                "Cancel",
+                "取消",
                 p.warning_tint(),
                 Lead::Spinner,
                 true,
                 ButtonSpec::ACTION,
             )
-            .on_hover_text("Cancel ChatGPT sign-in");
+            .on_hover_text("取消 ChatGPT 登录");
         }
         if state.needs_sign_in() {
             return button(
                 ui,
-                "Sign in",
+                "登录",
                 p.primary_tint(),
                 Lead::Dot { filled: false },
                 true,
                 ButtonSpec::ACTION,
             )
-            .on_hover_text("Sign in with ChatGPT to connect");
+            .on_hover_text("登录 ChatGPT 账号以连接 Skydive");
         }
     }
     session_button(ui, p, state.connection, state.uses_custom_llm())
@@ -7882,32 +8358,32 @@ fn session_button(
 ) -> egui::Response {
     let (label, tint, lead, hint) = match state {
         ConnectionState::Disconnected => (
-            "Connect",
+            "连接",
             p.primary_tint(),
             Lead::Dot { filled: false },
             if uses_custom_llm {
                 "连接视觉 Agent 会话（无需登录 ChatGPT）"
             } else {
-                "Start a Skydive session"
+                "启动 Skydive 会话"
             },
         ),
         ConnectionState::Connecting => (
-            "Cancel",
+            "连接中…",
             p.warning_tint(),
             Lead::Spinner,
-            "Cancel the connection",
+            "点击取消连接",
         ),
         ConnectionState::Connected => (
-            "Stop",
+            "停止",
             p.danger_tint(),
             Lead::Stop,
-            "Stop the session, release input and clear the overlay (Esc twice)",
+            "停止会话、释放输入并清空画布（也可连按两次 Esc）",
         ),
         ConnectionState::Demo => (
-            "Stop",
+            "停止",
             p.danger_tint(),
             Lead::Stop,
-            "Stop the local overlay preview",
+            "停止本地透明画布演示",
         ),
     };
     button(ui, label, tint, lead, true, ButtonSpec::ACTION).on_hover_text(hint)
@@ -10985,7 +11461,7 @@ mod tests {
             LlmTestState::Err("HTTP 401 [REDACTED]".into())
         );
 
-        // Voice dictation toggles Recording -> Transcribing -> fills draft when disconnected.
+        // Voice dictation toggles Recording -> Transcribing -> auto-connects when LLM is ready.
         assert_eq!(
             state.toggle_voice_dictation(),
             Some(BarAction::StartVoiceDictation)
@@ -10998,13 +11474,36 @@ mod tests {
         assert_eq!(state.voice_dictation, VoiceDictationState::Transcribing);
         assert_eq!(state.toggle_voice_dictation(), None);
 
+        let auto_connect = state
+            .apply_bar_event(BarEvent::VoiceDictationText("打开计算器".into()))
+            .expect("ready local LLM should auto-connect with transcribed voice prompt");
+        assert!(matches!(
+            auto_connect.action,
+            Some(BarAction::Connect {
+                prompt: Some(ref p),
+                ..
+            }) if p == "打开计算器"
+        ));
+        assert_eq!(state.voice_dictation, VoiceDictationState::Idle);
+        assert!(state.prompt_draft.is_empty());
+
+        // When LLM is unready, voice dictation fills prompt_draft without connecting.
+        let mut unready = BarState::new(Options::parse_from([
+            "freefall",
+            "--bar",
+            "--provider",
+            "deepseek",
+            "--llm-api-key",
+            "",
+            "--llm-api-key-env",
+            "FREEFALL_NONEXISTENT_VOICE_TEST_KEY_999",
+        ]));
         assert!(
-            state
-                .apply_bar_event(BarEvent::VoiceDictationText("打开计算器".into()))
+            unready
+                .apply_bar_event(BarEvent::VoiceDictationText("打开记事本".into()))
                 .is_none()
         );
-        assert_eq!(state.voice_dictation, VoiceDictationState::Idle);
-        assert_eq!(state.prompt_draft, "打开计算器");
+        assert_eq!(unready.prompt_draft, "打开记事本");
 
         // When connected, voice transcription immediately sends text to the active session.
         state.apply_event(SessionEvent::State(ConnectionState::Connected));
@@ -11015,5 +11514,15 @@ mod tests {
             effect.action,
             Some(BarAction::SendText("帮我点击确定".into()))
         );
+
+        // Preview speak action & result event handling.
+        let preview = state.request_preview_speak();
+        assert!(matches!(preview, BarAction::PreviewSpeak(ref s) if s.contains("Landdive")));
+        assert!(
+            state
+                .apply_bar_event(BarEvent::PreviewSpeakResult(Ok(())))
+                .is_none()
+        );
+        assert_eq!(state.status_line, "语音播报试听完成");
     }
 }

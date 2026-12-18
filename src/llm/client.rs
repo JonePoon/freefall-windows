@@ -9,11 +9,15 @@ use image::{
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use crate::llm::config::{LlmConfig, LlmProviderKind, redact_secret};
+use crate::llm::{
+    config::{LlmConfig, LlmProviderKind, redact_secret},
+    prompt::{extract_first_json_value, strip_think_tags},
+};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const DEFAULT_MAX_TOKENS: u32 = 4096;
+const GROUNDER_MAX_TOKENS: u32 = 512;
 const JPEG_RESIZE_QUALITY: u8 = 82;
 const MAX_ERROR_BODY_CHARS: usize = 400;
 
@@ -136,19 +140,29 @@ impl LlmClient {
 
     /// Send a multi-modal vision chat request and return the assistant's text reply.
     pub async fn chat_vision(&self, system: &str, messages: &[LlmMessage]) -> Result<String> {
+        self.chat_vision_with_limit(system, messages, DEFAULT_MAX_TOKENS)
+            .await
+    }
+
+    async fn chat_vision_with_limit(
+        &self,
+        system: &str,
+        messages: &[LlmMessage],
+        max_tokens: u32,
+    ) -> Result<String> {
         ensure!(!messages.is_empty(), "LLM request requires at least one message");
         let (url, body) = match self.config.provider {
             LlmProviderKind::OpenAiCompatible => (
                 openai_endpoint(&self.config.base_url),
-                build_openai_request(&self.config, system, messages, DEFAULT_MAX_TOKENS),
+                build_openai_request(&self.config, system, messages, max_tokens),
             ),
             LlmProviderKind::Anthropic => (
                 anthropic_endpoint(&self.config.base_url),
-                build_anthropic_request(&self.config, system, messages, DEFAULT_MAX_TOKENS),
+                build_anthropic_request(&self.config, system, messages, max_tokens),
             ),
             LlmProviderKind::Gemini => (
                 gemini_endpoint(&self.config.base_url, &self.config.model),
-                build_gemini_request(&self.config, system, messages, DEFAULT_MAX_TOKENS),
+                build_gemini_request(&self.config, system, messages, max_tokens),
             ),
             LlmProviderKind::Skydive => bail!("Skydive provider is not supported by LlmClient"),
         };
@@ -170,6 +184,50 @@ impl LlmClient {
         };
 
         text.map_err(|e| anyhow!("{}", redact_secret(&e.to_string(), self.api_key.as_deref())))
+    }
+
+    /// Locate a single visible UI element on a screenshot using a focused visual grounding prompt.
+    ///
+    /// Coordinates returned as `Some((x, y))` are in the `sent_w x sent_h` screenshot coordinate
+    /// space; callers multiply by `(scale_x, scale_y)` to map back to physical screen pixels.
+    pub async fn locate_target(
+        &self,
+        image_jpeg_b64: &str,
+        sent_w: u32,
+        sent_h: u32,
+        target: &str,
+    ) -> Result<Option<(f64, f64)>> {
+        ensure!(
+            !image_jpeg_b64.trim().is_empty(),
+            "Grounder locate_target requires a non-empty JPEG screenshot"
+        );
+        ensure!(
+            sent_w > 0 && sent_h > 0,
+            "Grounder locate_target requires positive screenshot dimensions"
+        );
+        let target = target.trim();
+        if target.is_empty() {
+            return Ok(None);
+        }
+
+        const SYSTEM: &str = "You are a precise UI visual grounder. Locate the center pixel (x, y) \
+            of the requested element in the attached screenshot. Output STRICT JSON ONLY: \
+            {\"found\":true,\"x\":123,\"y\":456} or {\"found\":false}. No extra explanation.";
+        let user = format!(
+            "Screenshot resolution: {sent_w}x{sent_h} pixels (x in 0..{sent_w}, y in 0..{sent_h}).\n\
+             Find the center of: {target}\n\
+             Reply with JSON only: {{\"found\":true,\"x\":<number>,\"y\":<number>}} or {{\"found\":false}}."
+        );
+        let messages = [LlmMessage {
+            role: "user".to_owned(),
+            text: user,
+            image_jpeg_b64: Some(image_jpeg_b64.to_owned()),
+        }];
+
+        let raw = self
+            .chat_vision_with_limit(SYSTEM, &messages, GROUNDER_MAX_TOKENS)
+            .await?;
+        parse_locate_response(&raw, sent_w, sent_h)
     }
 
     /// Send a minimal text probe to verify endpoint connectivity, auth, and model availability.
@@ -537,6 +595,93 @@ pub(crate) fn parse_gemini_response(body: &Value) -> Result<String> {
     Ok(joined)
 }
 
+/// Fault-tolerant parser for Grounder `locate_target` responses.
+/// Strips `<think>...</think>` blocks and markdown code fences, then extracts `(x, y)` in
+/// `sent_w x sent_h` screenshot coordinates.
+pub(crate) fn parse_locate_response(
+    raw: &str,
+    sent_w: u32,
+    sent_h: u32,
+) -> Result<Option<(f64, f64)>> {
+    let (_, stripped) = strip_think_tags(raw);
+    let trimmed = stripped.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let Some(val) = extract_first_json_value(trimmed) else {
+        return Ok(None);
+    };
+    let Some(obj) = val.as_object() else {
+        return Ok(None);
+    };
+
+    if obj.get("found").and_then(Value::as_bool) == Some(false) {
+        return Ok(None);
+    }
+
+    let Some((mut x, mut y)) = extract_locate_xy(&val) else {
+        return Ok(None);
+    };
+
+    // If a model returned normalized [0, 1] fractional coordinates (e.g. 0.45, 0.30),
+    // scale them into the sent screenshot pixel space.
+    let looks_normalized = sent_w > 1
+        && sent_h > 1
+        && (0.0..=1.0).contains(&x)
+        && (0.0..=1.0).contains(&y)
+        && ((x > 0.0 && x < 1.0) || (y > 0.0 && y < 1.0));
+    if looks_normalized {
+        x *= f64::from(sent_w);
+        y *= f64::from(sent_h);
+    }
+
+    let max_x = f64::from(sent_w.saturating_sub(1));
+    let max_y = f64::from(sent_h.saturating_sub(1));
+    Ok(Some((x.clamp(0.0, max_x), y.clamp(0.0, max_y))))
+}
+
+fn locate_f64(v: &Value) -> Option<f64> {
+    v.as_f64()
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+        .filter(|n| n.is_finite())
+}
+
+fn extract_locate_xy(val: &Value) -> Option<(f64, f64)> {
+    if let (Some(x), Some(y)) = (
+        locate_f64(&val["x"]).or_else(|| locate_f64(&val["cx"])),
+        locate_f64(&val["y"]).or_else(|| locate_f64(&val["cy"])),
+    ) {
+        return Some((x, y));
+    }
+    for key in ["point", "center", "coords", "coordinate", "position"] {
+        if let Some(arr) = val[key].as_array()
+            && arr.len() >= 2
+            && let (Some(x), Some(y)) = (locate_f64(&arr[0]), locate_f64(&arr[1]))
+        {
+            return Some((x, y));
+        }
+        if val[key].is_object()
+            && let (Some(x), Some(y)) = (locate_f64(&val[key]["x"]), locate_f64(&val[key]["y"]))
+        {
+            return Some((x, y));
+        }
+    }
+    for key in ["bbox", "box", "bbox_2d"] {
+        if let Some(arr) = val[key].as_array()
+            && arr.len() == 4
+            && let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+                locate_f64(&arr[0]),
+                locate_f64(&arr[1]),
+                locate_f64(&arr[2]),
+                locate_f64(&arr[3]),
+            )
+        {
+            return Some(((x1 + x2) / 2.0, (y1 + y2) / 2.0));
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -739,6 +884,105 @@ mod tests {
         assert!(!err.contains("test-secret"), "leaked secret: {err}");
         assert!(!err.contains("tok_abc123"), "leaked bearer: {err}");
         assert!(err.contains("[REDACTED]"), "{err}");
+
+        server.abort();
+    }
+
+    #[test]
+    fn parse_locate_response_handles_think_fences_bbox_normalized_and_not_found() {
+        assert_eq!(
+            parse_locate_response(r#"{"found":true,"x":310,"y":360}"#, 1280, 720).unwrap(),
+            Some((310.0, 360.0))
+        );
+        assert_eq!(
+            parse_locate_response(
+                "<think>Button is near left center.</think>\n```json\n{\"found\": true, \"x\": \"420.5\", \"y\": 180}\n```",
+                1280,
+                720
+            )
+            .unwrap(),
+            Some((420.5, 180.0))
+        );
+        assert_eq!(
+            parse_locate_response(r#"{"found":true,"bbox":[100,200,300,400]}"#, 1280, 720)
+                .unwrap(),
+            Some((200.0, 300.0))
+        );
+        // Normalized [0, 1] fractional output scales into sent screenshot space.
+        assert_eq!(
+            parse_locate_response(r#"{"found":true,"x":0.5,"y":0.25}"#, 1000, 800).unwrap(),
+            Some((500.0, 200.0))
+        );
+        // Out-of-bounds coordinates clamp cleanly to sent image dimensions.
+        assert_eq!(
+            parse_locate_response(r#"{"found":true,"x":9999,"y":-50}"#, 1280, 720).unwrap(),
+            Some((1279.0, 0.0))
+        );
+        assert_eq!(
+            parse_locate_response(r#"{"found":false}"#, 1280, 720).unwrap(),
+            None
+        );
+        assert_eq!(
+            parse_locate_response("Cannot find target on screen", 1280, 720).unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn locate_target_round_trips_over_mock_http_endpoint() {
+        let saw_target = Arc::new(Mutex::new(String::new()));
+        let app = Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(
+                    |State(st): State<Arc<Mutex<String>>>, body: axum::Json<Value>| async move {
+                        let serialized = body.0.to_string();
+                        *st.lock().await = serialized.clone();
+                        let reply = if serialized.contains("missing icon") {
+                            r#"{"found":false}"#
+                        } else {
+                            "<think>Locate confirm button</think>\n```json\n{\"found\":true,\"x\":310,\"y\":360}\n```"
+                        };
+                        axum::Json(json!({
+                            "choices": [{"message": {"content": reply}}]
+                        }))
+                    },
+                ),
+            )
+            .with_state(saw_target.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let cfg = LlmConfig {
+            provider: LlmProviderKind::OpenAiCompatible,
+            base_url: format!("http://{addr}/v1"),
+            model: "qwen2.5vl:7b".into(),
+            api_key: String::new(),
+            ..LlmConfig::default()
+        };
+        let client = LlmClient::new(cfg).unwrap();
+
+        let found = client
+            .locate_target("AQID", 1280, 720, "绿色确认按钮")
+            .await
+            .unwrap();
+        assert_eq!(found, Some((310.0, 360.0)));
+        {
+            let recorded = saw_target.lock().await;
+            assert!(recorded.contains("绿色确认按钮"));
+            assert!(recorded.contains("data:image/jpeg;base64,AQID"));
+            assert!(recorded.contains("1280x720"));
+        }
+
+        let missed = client
+            .locate_target("AQID", 1280, 720, "missing icon")
+            .await
+            .unwrap();
+        assert_eq!(missed, None);
 
         server.abort();
     }

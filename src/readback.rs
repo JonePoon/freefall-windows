@@ -71,9 +71,34 @@ const WINDOWS_SPEAK_SCRIPT: &str = concat!(
     "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; ",
     "Add-Type -AssemblyName System.Speech; ",
     "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; ",
+    "try { ",
     "$t = [Console]::In.ReadToEnd(); ",
-    "if ($t) { $s.Speak($t) }"
+    "if ($t) { ",
+    "$s.Rate = 1; ",
+    "if ($t -match '[\\u4e00-\\u9fff]') { ",
+    "$voices = $s.GetInstalledVoices() | Where-Object { $_.Enabled } | ForEach-Object { $_.VoiceInfo }; ",
+    "$pick = $voices | Where-Object { $_.Culture.Name -eq 'zh-CN' -and $_.Name -match 'Yaoyao|Huihui|Kangkang' } | Select-Object -First 1; ",
+    "if (-not $pick) { $pick = $voices | Where-Object { $_.Culture.Name -like 'zh-CN*' } | Select-Object -First 1 }; ",
+    "if (-not $pick) { $pick = $voices | Where-Object { $_.Name -match 'Yaoyao|Huihui|Kangkang' -or $_.Culture.Name -like 'zh*' } | Select-Object -First 1 }; ",
+    "if ($pick) { try { $s.SelectVoice($pick.Name) } catch {} } ",
+    "}; ",
+    "$s.Speak($t) ",
+    "} ",
+    "} finally { $s.Dispose() }"
 );
+
+/// Speak a short preview utterance immediately using the local system TTS engine.
+pub async fn preview_speak(text: &str) -> Result<()> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let clipped: String = trimmed.chars().take(1000).collect();
+    match timeout(Duration::from_secs(30), speak(&clipped, None)).await {
+        Ok(res) => res,
+        Err(_) => anyhow::bail!("语音试听播报超时"),
+    }
+}
 
 #[cfg(windows)]
 async fn speak(text: &str, _speaker_device: Option<&str>) -> Result<()> {
@@ -198,5 +223,15 @@ mod tests {
             "[Console]::InputEncoding = [System.Text.Encoding]::UTF8;"
         ));
         assert!(WINDOWS_SPEAK_SCRIPT.contains("System.Speech.Synthesis.SpeechSynthesizer"));
+        assert!(WINDOWS_SPEAK_SCRIPT.contains("$s.Rate = 1;"));
+        assert!(WINDOWS_SPEAK_SCRIPT.contains("zh-CN"));
+        assert!(WINDOWS_SPEAK_SCRIPT.contains("Huihui"));
+        assert!(WINDOWS_SPEAK_SCRIPT.contains("Yaoyao"));
+        assert!(WINDOWS_SPEAK_SCRIPT.contains("Kangkang"));
+    }
+
+    #[tokio::test]
+    async fn preview_speak_empty_text_is_noop() {
+        preview_speak("   ").await.unwrap();
     }
 }

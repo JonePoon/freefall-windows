@@ -443,7 +443,7 @@ mod tests {
         );
         configure_visuals(&ctx, &app.palette);
         app.state.expanded = true;
-        click(&mut app, &ctx, "Planner");
+        click(&mut app, &ctx, "规划器");
         assert_eq!(app.state.pane, Some(BarPane::Planner));
         click(&mut app, &ctx, "Direct Skydive");
         assert!(app.state.base_opts.planner_enabled());

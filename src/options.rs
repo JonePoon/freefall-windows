@@ -15,7 +15,10 @@ use crate::{
         ConfigFile, DEFAULT_FPS, DEFAULT_REASONING_EFFORT, PlannerConfig, ReviewChange,
         default_config_dir, resolve_load_path_in, resolve_save_path_in,
     },
-    llm::{AgentMode, LlmConfig, LlmProviderKind, SttConfig, config::find_preset},
+    llm::{
+        AgentMode, LlmConfig, LlmProviderKind, SttConfig,
+        config::{GrounderConfig, SttBackendKind, find_preset, find_stt_preset},
+    },
 };
 
 pub const DEFAULT_WAKE_PHRASE: &str = "hey landdive";
@@ -448,12 +451,30 @@ pub struct Options {
     /// Disable Windows UI Automation (UIA) control-tree perception.
     #[arg(long, help_heading = "LLM & Agent")]
     no_uia: bool,
+    /// Disable local zero-model instant command fast path.
+    #[arg(long, help_heading = "LLM & Agent")]
+    no_instant: bool,
+    /// Override optional dual-model vision grounder API base URL (enables grounder).
+    #[arg(long, help_heading = "LLM & Agent", value_name = "URL")]
+    grounder_base_url: Option<String>,
+    /// Override optional dual-model vision grounder model name (enables grounder).
+    #[arg(long, help_heading = "LLM & Agent", value_name = "MODEL")]
+    grounder_model: Option<String>,
+    /// Override optional dual-model vision grounder API key (enables grounder).
+    #[arg(long, help_heading = "LLM & Agent", value_name = "KEY")]
+    grounder_api_key: Option<String>,
     /// Maximum visual agent loop steps per task (1..=200).
     #[arg(long, help_heading = "LLM & Agent", value_name = "N")]
     max_steps: Option<u32>,
     /// Disable confirmation prompts before dangerous actions.
     #[arg(long, help_heading = "LLM & Agent")]
     no_confirm_dangerous: bool,
+    /// Speech-to-Text execution backend: windows-native (free offline) or openai-compatible.
+    #[arg(long, value_enum, help_heading = "Speech-to-Text", value_name = "BACKEND")]
+    stt_backend: Option<SttBackendKind>,
+    /// Built-in Speech-to-Text preset (windows-native, whisper-local, siliconflow, groq, openai).
+    #[arg(long, help_heading = "Speech-to-Text", value_name = "PRESET")]
+    stt_preset: Option<String>,
     /// Override Speech-to-Text (Whisper-compatible) API base URL.
     #[arg(long, help_heading = "Speech-to-Text", value_name = "URL")]
     stt_base_url: Option<String>,
@@ -805,6 +826,31 @@ impl Options {
         if self.no_uia {
             cfg.uia_enabled = false;
         }
+        if self.no_instant {
+            cfg.instant_commands = false;
+        }
+        if self.grounder_base_url.is_some()
+            || self.grounder_model.is_some()
+            || self.grounder_api_key.is_some()
+        {
+            let grounder = cfg.grounder.get_or_insert_with(GrounderConfig::default);
+            grounder.enabled = true;
+            if let Some(url) = &self.grounder_base_url {
+                grounder.base_url.clone_from(url);
+                if let Some(preset) = find_preset(&grounder.preset)
+                    && !preset.base_url.eq_ignore_ascii_case(url.trim())
+                    && grounder.provider == LlmProviderKind::OpenAiCompatible
+                {
+                    grounder.preset = "custom".to_owned();
+                }
+            }
+            if let Some(model) = &self.grounder_model {
+                grounder.model.clone_from(model);
+            }
+            if let Some(key) = &self.grounder_api_key {
+                grounder.api_key.clone_from(key);
+            }
+        }
         if let Some(steps) = self.max_steps {
             cfg.max_steps = steps;
         }
@@ -820,9 +866,31 @@ impl Options {
             return stt.clone();
         }
         let mut cfg = self.loaded_config.stt.clone().unwrap_or_default();
+        if let Some(preset) = self.stt_preset.as_deref() {
+            cfg.apply_preset(preset);
+            cfg.enabled = true;
+        }
+        if let Some(backend) = self.stt_backend {
+            cfg.backend = backend;
+            cfg.enabled = true;
+            if backend == SttBackendKind::WindowsNative {
+                cfg.preset = "windows-native".to_owned();
+            } else if cfg.preset.eq_ignore_ascii_case("windows-native") {
+                cfg.preset = "openai".to_owned();
+                if cfg.base_url.trim().is_empty() {
+                    cfg.base_url = "https://api.openai.com/v1".to_owned();
+                }
+                if cfg.model.trim().is_empty() || cfg.model == "system-speech" {
+                    cfg.model = "whisper-1".to_owned();
+                }
+            }
+        }
         if let Some(url) = &self.stt_base_url {
             cfg.base_url.clone_from(url);
             cfg.enabled = true;
+            if self.stt_backend.is_none() {
+                cfg.backend = SttBackendKind::OpenAiCompatible;
+            }
         }
         if let Some(model) = &self.stt_model {
             cfg.model.clone_from(model);
@@ -831,6 +899,9 @@ impl Options {
         if let Some(key) = &self.stt_api_key {
             cfg.api_key.clone_from(key);
             cfg.enabled = true;
+            if self.stt_backend.is_none() {
+                cfg.backend = SttBackendKind::OpenAiCompatible;
+            }
         }
         if let Some(lang) = &self.stt_language {
             cfg.language.clone_from(lang);
@@ -904,8 +975,14 @@ impl Options {
             (self.llm_api_key_env.is_some(), "--llm-api-key-env"),
             (self.agent_mode.is_some(), "--agent-mode"),
             (self.no_uia, "--no-uia"),
+            (self.no_instant, "--no-instant"),
+            (self.grounder_base_url.is_some(), "--grounder-base-url"),
+            (self.grounder_model.is_some(), "--grounder-model"),
+            (self.grounder_api_key.is_some(), "--grounder-api-key"),
             (self.max_steps.is_some(), "--max-steps"),
             (self.no_confirm_dangerous, "--no-confirm-dangerous"),
+            (self.stt_backend.is_some(), "--stt-backend"),
+            (self.stt_preset.is_some(), "--stt-preset"),
             (self.stt_base_url.is_some(), "--stt-base-url"),
             (self.stt_model.is_some(), "--stt-model"),
             (self.stt_api_key.is_some(), "--stt-api-key"),
@@ -995,6 +1072,12 @@ impl Options {
             ensure!(
                 find_preset(preset).is_some(),
                 "Unknown --llm-preset `{preset}`"
+            );
+        }
+        if let Some(preset) = self.stt_preset.as_deref() {
+            ensure!(
+                find_stt_preset(preset).is_some(),
+                "Unknown --stt-preset `{preset}`"
             );
         }
         self.llm_config().validate()?;
@@ -2220,6 +2303,50 @@ language = "zh"
                 .validate()
                 .is_err()
         );
+        assert!(
+            Options::parse_from(["freefall", "--stt-preset", "nonexistent-stt"])
+                .validate()
+                .is_err()
+        );
+
+        // v0.9.0 flags: --no-instant, --grounder-*, --stt-backend, --stt-preset.
+        let v090 = Options::parse_from([
+            "landdive",
+            "--no-instant",
+            "--grounder-base-url",
+            "http://127.0.0.1:11434/v1",
+            "--grounder-model",
+            "qwen2.5vl:3b",
+            "--grounder-api-key",
+            "sk-grounder-cli",
+            "--stt-preset",
+            "groq",
+            "--stt-backend",
+            "openai-compatible",
+        ]);
+        v090.validate()?;
+        let v090_llm = v090.llm_config();
+        assert!(!v090_llm.instant_commands);
+        let g = v090_llm.grounder.expect("grounder enabled by CLI flags");
+        assert!(g.enabled);
+        assert_eq!(g.base_url, "http://127.0.0.1:11434/v1");
+        assert_eq!(g.model, "qwen2.5vl:3b");
+        assert_eq!(g.api_key, "sk-grounder-cli");
+        let v090_stt = v090.stt_config();
+        assert!(v090_stt.enabled);
+        assert_eq!(v090_stt.preset, "groq");
+        assert_eq!(v090_stt.backend, SttBackendKind::OpenAiCompatible);
+        assert!(v090.cli_config_override_flags().contains(&"--no-instant"));
+        assert!(v090.cli_config_override_flags().contains(&"--grounder-base-url"));
+        assert!(v090.cli_config_override_flags().contains(&"--grounder-model"));
+        assert!(v090.cli_config_override_flags().contains(&"--grounder-api-key"));
+        assert!(v090.cli_config_override_flags().contains(&"--stt-preset"));
+        assert!(v090.cli_config_override_flags().contains(&"--stt-backend"));
+
+        let native_stt = Options::parse_from(["landdive", "--stt-backend", "windows-native"]);
+        native_stt.validate()?;
+        assert_eq!(native_stt.stt_config().backend, SttBackendKind::WindowsNative);
+        assert!(native_stt.stt_config().is_ready());
         Ok(())
     }
 }

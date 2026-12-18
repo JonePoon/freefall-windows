@@ -4,7 +4,7 @@
 use clap::Parser;
 use landdive::{
     config::ConfigFile,
-    llm::{PROVIDER_PRESETS, config::find_preset},
+    llm::{PROVIDER_PRESETS, STT_PRESETS, config::{find_preset, find_stt_preset}},
     options::Options,
 };
 
@@ -88,12 +88,26 @@ fn documented_cli_flags_are_all_accepted_by_options_parser() {
             "--agent-mode",
             "guide",
             "--no-uia",
+            "--no-instant",
             "--max-steps",
             "15",
             "--no-confirm-dangerous",
+            "--grounder-base-url",
+            "http://127.0.0.1:11434/v1",
+            "--grounder-model",
+            "qwen2.5vl:7b",
         ],
         &[
             "landdive",
+            "--stt-backend",
+            "windows-native",
+            "--stt-preset",
+            "windows-native",
+        ],
+        &[
+            "landdive",
+            "--stt-preset",
+            "whisper-local",
             "--stt-base-url",
             "http://127.0.0.1:8178/v1",
             "--stt-model",
@@ -110,6 +124,18 @@ fn documented_cli_flags_are_all_accepted_by_options_parser() {
             .unwrap_or_else(|e| panic!("Documented CLI args {args:?} failed to parse: {e}"));
         opts.validate()
             .unwrap_or_else(|e| panic!("Documented CLI args {args:?} failed validate(): {e:#}"));
+    }
+}
+
+#[test]
+fn stt_presets_all_resolve_and_validate() {
+    assert!(STT_PRESETS.len() >= 5);
+    for preset in STT_PRESETS {
+        assert!(find_stt_preset(preset.id).is_some());
+        let mut cfg = landdive::llm::SttConfig::default();
+        cfg.apply_preset(preset.id);
+        cfg.validate()
+            .unwrap_or_else(|e| panic!("STT preset `{}` failed validate: {e:#}", preset.id));
     }
 }
 

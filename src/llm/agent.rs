@@ -21,7 +21,11 @@ use crate::{
     llm::{
         client::{LlmClient, LlmMessage, prepare_jpeg_for_llm},
         config::{AgentMode, LlmConfig, redact_secret},
-        prompt::{AgentTurn, build_system_prompt, make_ink_text, parse_agent_turn, translate_action},
+        instant,
+        prompt::{
+            AgentAction, AgentTurn, build_system_prompt, make_ink_text, parse_agent_turn,
+            resolve_uia_element_action, translate_action,
+        },
         safety::{build_dry_run_preview, check_dangerous, is_acting_command},
     },
     options::{Mode, Options},
@@ -263,6 +267,7 @@ struct AgentDriver {
     mode: Mode,
     llm_cfg: LlmConfig,
     llm_client: LlmClient,
+    grounder_client: Option<LlmClient>,
     capture: Capture,
     screen: Screen,
     capture_origin: (i32, i32),
@@ -304,10 +309,23 @@ impl AgentDriver {
         } else {
             None
         };
+        let grounder_client = llm_cfg
+            .grounder
+            .as_ref()
+            .filter(|g| g.is_ready())
+            .and_then(|g| match LlmClient::new(g.to_llm_config()) {
+                Ok(client) => Some(client),
+                Err(e) => {
+                    let clean = redact_secret(&format!("{e:#}"), g.resolve_api_key().as_deref());
+                    eprintln!("[LLM] Grounder unavailable: {clean}");
+                    None
+                }
+            });
         Self {
             mode: opts.mode,
             llm_cfg,
             llm_client,
+            grounder_client,
             capture,
             screen,
             capture_origin,
@@ -539,6 +557,66 @@ impl AgentDriver {
         Ok(())
     }
 
+    async fn dispatch_commands(
+        &self,
+        goal_id: u64,
+        step: u32,
+        commands: Vec<Value>,
+        incoming: &Incoming,
+        ack_rx: &mut mpsc::UnboundedReceiver<Value>,
+    ) -> Result<(Vec<String>, bool)> {
+        if commands.is_empty() {
+            return Ok((vec!["- no commands executed".to_owned()], false));
+        }
+
+        let mut updates = Vec::with_capacity(commands.len());
+        let mut id_to_kind: HashMap<String, String> = HashMap::with_capacity(commands.len());
+        let mut expected_ids = Vec::with_capacity(commands.len());
+
+        for (idx, cmd) in commands.into_iter().enumerate() {
+            let cmd_id = format!("llm_{goal_id}_{step}_{idx}");
+            let kind = cmd["type"]
+                .as_str()
+                .unwrap_or("unknown")
+                .to_owned();
+            id_to_kind.insert(cmd_id.clone(), kind);
+            expected_ids.push(cmd_id.clone());
+            updates.push(json!({
+                "op": "ready",
+                "command_id": cmd_id,
+                "command": cmd,
+            }));
+        }
+
+        Self::send_dc_recv(
+            incoming,
+            json!({
+                "type": "computer.commands",
+                "updates": updates,
+            }),
+        )
+        .await?;
+
+        let outcomes = wait_for_command_results(ack_rx, &expected_ids).await?;
+        let mut notes = Vec::with_capacity(expected_ids.len());
+        let mut confirm_rejected = false;
+        for id in &expected_ids {
+            let kind = id_to_kind
+                .get(id)
+                .map(String::as_str)
+                .unwrap_or("command");
+            let ok = outcomes.get(id).copied().unwrap_or(false);
+            if !ok && kind == "computer.confirm" {
+                confirm_rejected = true;
+            }
+            notes.push(format!(
+                "- {kind}: {}",
+                if ok { "succeeded" } else { "failed" }
+            ));
+        }
+        Ok((notes, confirm_rejected))
+    }
+
     async fn execute_goal(
         &self,
         goal_id: u64,
@@ -547,17 +625,59 @@ impl AgentDriver {
         ack_rx: &mut mpsc::UnboundedReceiver<Value>,
         dynamic_context: &Arc<Mutex<String>>,
     ) -> Result<()> {
+        // Level 1: Zero-model instant local command routing (~1ms, 0 tokens).
+        if self.llm_cfg.instant_commands
+            && let Some(matched) = instant::try_match(goal)
+        {
+            self.emit_log(format!(
+                "Instant command (0 tokens): {}",
+                matched.description
+            ));
+            Self::send_status(incoming, &format!("瞬间执行 · {}", matched.description)).await;
+
+            let batch = apply_command_policy(
+                matched.commands,
+                goal,
+                self.screen,
+                &self.llm_cfg,
+                1,
+            );
+            for note in &batch.notes {
+                self.emit_log(note.clone());
+            }
+
+            let (_, confirm_rejected) = self
+                .dispatch_commands(goal_id, 0, batch.commands, incoming, ack_rx)
+                .await?;
+            if confirm_rejected {
+                let notice = "高危操作未获确认，当前任务已停止。";
+                self.emit_log(notice.to_owned());
+                Self::send_status(incoming, notice).await;
+                return Ok(());
+            }
+
+            let summary = match self.llm_cfg.agent_mode {
+                AgentMode::DryRun => format!("演练预览（0 tokens）：{}", matched.description),
+                AgentMode::Guide if batch.notes.iter().any(|n| n.contains("Guide mode blocked")) => {
+                    format!("Guide 模式已拦截执行：{}", matched.description)
+                }
+                _ => format!("已完成（0 tokens）：{}", matched.description),
+            };
+            self.emit_log(summary.clone());
+            Self::send_status(incoming, &summary).await;
+            return Ok(());
+        }
+
         let mut history: Vec<LlmMessage> = Vec::new();
         let mut last_feedback = String::new();
         let max_steps = self.llm_cfg.max_steps.max(1);
+        let mode_label = self.llm_cfg.agent_mode.short_label();
+        let model_name = self.llm_cfg.model.trim();
 
         for step in 1..=max_steps {
             Self::send_status(
                 incoming,
-                &format!(
-                    "[{step}/{max_steps}] {} · 截屏思考中…",
-                    self.llm_cfg.agent_mode.short_label()
-                ),
+                &format!("[{step}/{max_steps}] {mode_label} · 截屏与 UIA 感知中…"),
             )
             .await;
 
@@ -575,8 +695,8 @@ impl AgentDriver {
             )?;
             let b64 = BASE64.encode(&prepared.jpeg);
 
-            // 2. Optional Windows UI Automation snapshot aligned to sent screenshot coordinates.
-            let uia_prompt = if self.mode == Mode::Windows && self.llm_cfg.uia_enabled {
+            // 2. Capture raw physical-coordinate Windows UIA snapshot and scale a copy for prompt.
+            let raw_uia_opt = if self.mode == Mode::Windows && self.llm_cfg.uia_enabled {
                 win_uia::snapshot_foreground(
                     self.screen.width,
                     self.screen.height,
@@ -585,14 +705,16 @@ impl AgentDriver {
                     UIA_MAX_ELEMENTS,
                 )
                 .await
-                .map(|snap| {
-                    let scaled = scale_uia_snapshot(&snap, prepared.scale_x, prepared.scale_y);
-                    win_uia::format_for_prompt(&scaled)
-                })
-                .filter(|s| !s.trim().is_empty())
             } else {
                 None
             };
+            let uia_prompt = raw_uia_opt
+                .as_ref()
+                .map(|snap| {
+                    let scaled = scale_uia_snapshot(snap, prepared.scale_x, prepared.scale_y);
+                    win_uia::format_for_prompt(&scaled)
+                })
+                .filter(|s| !s.trim().is_empty());
 
             // 3. Build user prompt for this visual turn.
             let mut user_text = if step == 1 {
@@ -615,7 +737,7 @@ impl AgentDriver {
                 )
             };
             if let Some(uia) = uia_prompt {
-                user_text.push_str("\n\n");
+                user_text.push_str("\n\n[Windows UIA Elements]\n");
                 user_text.push_str(&uia);
             }
 
@@ -626,7 +748,7 @@ impl AgentDriver {
             history.push(LlmMessage {
                 role: "user".to_owned(),
                 text: user_text,
-                image_jpeg_b64: Some(b64),
+                image_jpeg_b64: Some(b64.clone()),
             });
             trim_history(&mut history, MAX_HISTORY_MESSAGES);
 
@@ -652,7 +774,12 @@ impl AgentDriver {
                 self.mode == Mode::Windows,
             );
 
-            // 4. Query LLM provider.
+            // 4. Query primary vision LLM provider (Planner).
+            Self::send_status(
+                incoming,
+                &format!("[{step}/{max_steps}] {mode_label} · 模型推理中 ({model_name})…"),
+            )
+            .await;
             let raw_reply = self
                 .llm_client
                 .chat_vision(&system_prompt, &history)
@@ -678,17 +805,125 @@ impl AgentDriver {
                 self.emit_log(format!("Step {step} thought: {short_thought}"));
             }
 
-            // 6. Translate actions & enforce AgentMode (Drive / Guide / DryRun) + safety guardrails.
-            let prepared_batch = prepare_turn_commands(
-                &turn,
-                self.screen,
-                prepared.scale_x,
-                prepared.scale_y,
-                &self.llm_cfg,
-                step as usize,
-            );
+            // 6. Resolve Level 2 (UIA #N), Level 3 (Point via UIA or Grounder), and Level 4 (pixel actions),
+            // then enforce AgentMode (Drive / Guide / DryRun) + safety guardrails.
+            let mut raw_commands: Vec<Value> = Vec::new();
+            let mut resolution_notes: Vec<String> = Vec::new();
 
-            for note in &prepared_batch.notes {
+            for action in &turn.actions {
+                match action {
+                    AgentAction::ClickElement { index, .. }
+                    | AgentAction::TypeElement { index, .. } => {
+                        match resolve_uia_element_action(action, raw_uia_opt.as_ref(), self.screen)
+                        {
+                            Ok(Some(cmds)) => {
+                                resolution_notes.push(format!(
+                                    "UIA #{index} 编号直点命中（{} 条命令）",
+                                    cmds.len()
+                                ));
+                                raw_commands.extend(cmds);
+                            }
+                            Ok(None) => {}
+                            Err(err_msg) => {
+                                resolution_notes.push(format!("- {err_msg}"));
+                            }
+                        }
+                    }
+                    AgentAction::Point {
+                        target,
+                        button,
+                        count,
+                    } => {
+                        // First try local 0ms UIA name match before invoking any remote Grounder.
+                        if let Ok(Some(cmds)) =
+                            resolve_uia_element_action(action, raw_uia_opt.as_ref(), self.screen)
+                        {
+                            resolution_notes.push(format!(
+                                "Point「{target}」本地命中 UIA 控件（0ms / 0 tokens）"
+                            ));
+                            raw_commands.extend(cmds);
+                        } else if let Some(grounder) = &self.grounder_client {
+                            Self::send_status(
+                                incoming,
+                                &format!("[{step}/{max_steps}] 定位器正在查找「{target}」…"),
+                            )
+                            .await;
+                            match grounder
+                                .locate_target(
+                                    &b64,
+                                    prepared.sent_width,
+                                    prepared.sent_height,
+                                    target,
+                                )
+                                .await
+                            {
+                                Ok(Some((gx, gy))) => {
+                                    let px = (gx * prepared.scale_x)
+                                        .round()
+                                        .clamp(0.0, f64::from(self.screen.width.saturating_sub(1)))
+                                        as i64;
+                                    let py = (gy * prepared.scale_y)
+                                        .round()
+                                        .clamp(0.0, f64::from(self.screen.height.saturating_sub(1)))
+                                        as i64;
+                                    resolution_notes.push(format!(
+                                        "Grounder 定位「{target}」-> ({px}, {py})"
+                                    ));
+                                    raw_commands.push(json!({
+                                        "type": "computer.click",
+                                        "x": px,
+                                        "y": py,
+                                        "button": button,
+                                        "count": (*count).clamp(1, 3),
+                                    }));
+                                }
+                                Ok(None) => {
+                                    resolution_notes.push(format!(
+                                        "- 定位器未在当前截图中找到「{target}」，请改用像素坐标或调整描述重试"
+                                    ));
+                                }
+                                Err(err) => {
+                                    let g_secret = self
+                                        .llm_cfg
+                                        .grounder
+                                        .as_ref()
+                                        .and_then(|g| g.resolve_api_key());
+                                    let clean =
+                                        redact_secret(&format!("{err:#}"), g_secret.as_deref());
+                                    resolution_notes.push(format!(
+                                        "- 定位器调用失败（{target}）：{clean}，请改用像素坐标重试"
+                                    ));
+                                }
+                            }
+                        } else {
+                            resolution_notes.push(format!(
+                                "- 未在 UIA 清单中找到「{target}」，且未启用双模型定位器（Grounder），请改用像素坐标 click(x, y) 重试"
+                            ));
+                        }
+                    }
+                    other => {
+                        raw_commands.extend(translate_action(
+                            other,
+                            self.screen,
+                            prepared.scale_x,
+                            prepared.scale_y,
+                        ));
+                    }
+                }
+            }
+
+            let hint = format!(
+                "{} {} {}",
+                turn.thought,
+                turn.status,
+                turn.summary.as_deref().unwrap_or_default()
+            );
+            let prepared_batch =
+                apply_command_policy(raw_commands, &hint, self.screen, &self.llm_cfg, step as usize);
+
+            let mut step_notes = resolution_notes;
+            step_notes.extend(prepared_batch.notes);
+            for note in &step_notes {
                 self.emit_log(note.clone());
             }
 
@@ -715,57 +950,17 @@ impl AgentDriver {
             }
 
             // 7. Dispatch batch to Session and wait for `computer.command.results`.
-            let mut step_notes = prepared_batch.notes;
-            let mut confirm_rejected = false;
-
             if !commands.is_empty() {
-                let mut updates = Vec::with_capacity(commands.len());
-                let mut id_to_kind: HashMap<String, String> = HashMap::with_capacity(commands.len());
-                let mut expected_ids = Vec::with_capacity(commands.len());
-
-                for (idx, cmd) in commands.into_iter().enumerate() {
-                    let cmd_id = format!("llm_{goal_id}_{step}_{idx}");
-                    let kind = cmd["type"]
-                        .as_str()
-                        .unwrap_or("unknown")
-                        .to_owned();
-                    id_to_kind.insert(cmd_id.clone(), kind);
-                    expected_ids.push(cmd_id.clone());
-                    updates.push(json!({
-                        "op": "ready",
-                        "command_id": cmd_id,
-                        "command": cmd,
-                    }));
-                }
-
-                Self::send_dc_recv(
+                Self::send_status(
                     incoming,
-                    json!({
-                        "type": "computer.commands",
-                        "updates": updates,
-                    }),
+                    &format!("[{step}/{max_steps}] 正在执行 {} 个动作…", commands.len()),
                 )
-                .await?;
-
-                let outcomes = wait_for_command_results(ack_rx, &expected_ids).await?;
-                for id in &expected_ids {
-                    let kind = id_to_kind
-                        .get(id)
-                        .map(String::as_str)
-                        .unwrap_or("command");
-                    let ok = outcomes.get(id).copied().unwrap_or(false);
-                    if !ok && kind == "computer.confirm" {
-                        confirm_rejected = true;
-                    }
-                    step_notes.push(format!(
-                        "- {kind}: {}",
-                        if ok { "succeeded" } else { "failed" }
-                    ));
-                }
-            } else {
-                step_notes.push("- no commands executed".to_owned());
+                .await;
             }
-
+            let (exec_notes, confirm_rejected) = self
+                .dispatch_commands(goal_id, step, commands, incoming, ack_rx)
+                .await?;
+            step_notes.extend(exec_notes);
             last_feedback = step_notes.join("\n");
 
             if confirm_rejected {
@@ -898,8 +1093,81 @@ pub(crate) struct PreparedTurnBatch {
     pub notes: Vec<String>,
 }
 
+/// Apply `AgentMode` (`Drive` / `Guide` / `DryRun`) and dangerous-action guardrails to a list of
+/// protocol commands (shared between Level 1 instant commands and LLM/UIA/Grounder turns).
+pub(crate) fn apply_command_policy(
+    raw_commands: Vec<Value>,
+    hint: &str,
+    screen: Screen,
+    llm_cfg: &LlmConfig,
+    step_index: usize,
+) -> PreparedTurnBatch {
+    let mut batch = PreparedTurnBatch::default();
+    let mut preview_counter = 0usize;
+
+    for cmd in raw_commands {
+        let kind = cmd["type"].as_str().unwrap_or("unknown");
+        let acting = is_acting_command(&cmd);
+
+        match llm_cfg.agent_mode {
+            AgentMode::Guide => {
+                if acting {
+                    batch
+                        .notes
+                        .push(format!("Guide mode blocked acting command: {kind}"));
+                    continue;
+                }
+                if !screen.ink && (kind == "computer.ink" || kind.starts_with("annotations.")) {
+                    continue;
+                }
+                batch.commands.push(cmd);
+            }
+            AgentMode::DryRun => {
+                if acting {
+                    preview_counter += 1;
+                    let tag_step = (step_index.saturating_sub(1)) * 10 + preview_counter;
+                    if screen.ink {
+                        batch
+                            .commands
+                            .extend(build_dry_run_preview(&cmd, tag_step));
+                    }
+                    batch.notes.push(format!(
+                        "Dry-run previewed acting command without executing: {kind}"
+                    ));
+                } else if screen.ink
+                    || (kind != "computer.ink" && !kind.starts_with("annotations."))
+                {
+                    batch.commands.push(cmd);
+                }
+            }
+            AgentMode::Drive => {
+                if !screen.ink && (kind == "computer.ink" || kind.starts_with("annotations.")) {
+                    continue;
+                }
+                if acting
+                    && llm_cfg.confirm_dangerous
+                    && let Some((title, detail)) = check_dangerous(&cmd, hint)
+                {
+                    batch
+                        .notes
+                        .push(format!("Dangerous action requires confirmation: {title}"));
+                    batch.commands.push(json!({
+                        "type": "computer.confirm",
+                        "title": title,
+                        "detail": detail,
+                    }));
+                }
+                batch.commands.push(cmd);
+            }
+        }
+    }
+
+    batch
+}
+
 /// Translate `turn.actions` into wire commands and apply `AgentMode` (`Drive` / `Guide` / `DryRun`)
 /// plus dangerous-action confirmation guardrails.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn prepare_turn_commands(
     turn: &AgentTurn,
     screen: Screen,
@@ -908,68 +1176,17 @@ pub(crate) fn prepare_turn_commands(
     llm_cfg: &LlmConfig,
     step_index: usize,
 ) -> PreparedTurnBatch {
-    let mut batch = PreparedTurnBatch::default();
-    let hint = format!("{} {} {}", turn.thought, turn.status, turn.summary.as_deref().unwrap_or_default());
-    let mut preview_counter = 0usize;
-
+    let hint = format!(
+        "{} {} {}",
+        turn.thought,
+        turn.status,
+        turn.summary.as_deref().unwrap_or_default()
+    );
+    let mut raw_commands = Vec::new();
     for action in &turn.actions {
-        let translated = translate_action(action, screen, scale_x, scale_y);
-        for cmd in translated {
-            let kind = cmd["type"].as_str().unwrap_or("unknown");
-            let acting = is_acting_command(&cmd);
-
-            match llm_cfg.agent_mode {
-                AgentMode::Guide => {
-                    if acting {
-                        batch
-                            .notes
-                            .push(format!("Guide mode blocked acting command: {kind}"));
-                        continue;
-                    }
-                    if !screen.ink && (kind == "computer.ink" || kind.starts_with("annotations.")) {
-                        continue;
-                    }
-                    batch.commands.push(cmd);
-                }
-                AgentMode::DryRun => {
-                    if acting {
-                        preview_counter += 1;
-                        let tag_step = (step_index.saturating_sub(1)) * 10 + preview_counter;
-                        if screen.ink {
-                            batch
-                                .commands
-                                .extend(build_dry_run_preview(&cmd, tag_step));
-                        }
-                        batch
-                            .notes
-                            .push(format!("Dry-run previewed acting command without executing: {kind}"));
-                    } else if screen.ink || (kind != "computer.ink" && !kind.starts_with("annotations."))
-                    {
-                        batch.commands.push(cmd);
-                    }
-                }
-                AgentMode::Drive => {
-                    if !screen.ink && (kind == "computer.ink" || kind.starts_with("annotations.")) {
-                        continue;
-                    }
-                    if acting
-                        && llm_cfg.confirm_dangerous
-                        && let Some((title, detail)) = check_dangerous(&cmd, &hint)
-                    {
-                        batch.notes.push(format!("Dangerous action requires confirmation: {title}"));
-                        batch.commands.push(json!({
-                            "type": "computer.confirm",
-                            "title": title,
-                            "detail": detail,
-                        }));
-                    }
-                    batch.commands.push(cmd);
-                }
-            }
-        }
+        raw_commands.extend(translate_action(action, screen, scale_x, scale_y));
     }
-
-    batch
+    apply_command_policy(raw_commands, &hint, screen, llm_cfg, step_index)
 }
 
 fn scale_uia_snapshot(
@@ -1228,6 +1445,170 @@ mod tests {
 
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(saw_image.load(Ordering::SeqCst));
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn instant_command_executes_with_zero_llm_http_calls_in_sandbox() -> Result<()> {
+        use axum::{Router, extract::State, routing::post};
+        use clap::Parser;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(|State(calls): State<Arc<AtomicUsize>>| async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(json!({
+                        "choices": [{"message": {"content": r#"{"done":true}"#}}]
+                    }))
+                }),
+            )
+            .with_state(calls.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // 1. Clear ink instant command in Drive mode -> 0 HTTP requests.
+        {
+            let mut opts = Options::parse_from([
+                "freefall",
+                "--mode",
+                "sandbox",
+                "--prompt",
+                "清空画布",
+                "--timeout",
+                "15",
+            ]);
+            let llm = LlmConfig {
+                base_url: format!("http://{addr}/v1"),
+                model: "mock-vl".into(),
+                api_key: concat!("mock-", "instant").into(),
+                instant_commands: true,
+                ..LlmConfig::default()
+            };
+            opts.with_llm_config(llm, crate::llm::SttConfig::default());
+            let backend = Backend::open(&opts).await?;
+            run(&opts, backend, Trace::default()).await?;
+        }
+
+        // 2. Shortcut instant command in DryRun mode -> orange ink preview, 0 HTTP requests.
+        {
+            let mut opts = Options::parse_from([
+                "freefall",
+                "--mode",
+                "sandbox",
+                "--prompt",
+                "复制",
+                "--timeout",
+                "15",
+            ]);
+            let llm = LlmConfig {
+                base_url: format!("http://{addr}/v1"),
+                model: "mock-vl".into(),
+                api_key: concat!("mock-", "instant").into(),
+                agent_mode: AgentMode::DryRun,
+                instant_commands: true,
+                ..LlmConfig::default()
+            };
+            opts.with_llm_config(llm, crate::llm::SttConfig::default());
+            let backend = Backend::open(&opts).await?;
+            run(&opts, backend, Trace::default()).await?;
+        }
+
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dual_model_point_action_calls_planner_and_grounder_in_sandbox() -> Result<()> {
+        use axum::{Router, extract::State, routing::post};
+        use clap::Parser;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let planner_calls = Arc::new(AtomicUsize::new(0));
+        let grounder_calls = Arc::new(AtomicUsize::new(0));
+
+        let app = Router::new()
+            .route(
+                "/planner/chat/completions",
+                post(|State((p, _g)): State<(Arc<AtomicUsize>, Arc<AtomicUsize>)>| async move {
+                    p.fetch_add(1, Ordering::SeqCst);
+                    let content = json!({
+                        "thought": "Delegate clicking the green button to the visual grounder",
+                        "status": "Locating confirm button",
+                        "actions": [
+                            {"type": "point", "target": "确认按钮"}
+                        ],
+                        "done": true,
+                        "summary": "Clicked confirm button via grounder"
+                    })
+                    .to_string();
+                    axum::Json(json!({
+                        "choices": [{"message": {"content": content}}]
+                    }))
+                }),
+            )
+            .route(
+                "/grounder/chat/completions",
+                post(
+                    |State((_p, g)): State<(Arc<AtomicUsize>, Arc<AtomicUsize>)>,
+                     body: axum::Json<Value>| async move {
+                        g.fetch_add(1, Ordering::SeqCst);
+                        assert!(body.0.to_string().contains("确认按钮"));
+                        axum::Json(json!({
+                            "choices": [{"message": {"content": r#"{"found":true,"x":310,"y":360}"#}}]
+                        }))
+                    },
+                ),
+            )
+            .with_state((planner_calls.clone(), grounder_calls.clone()));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut opts = Options::parse_from([
+            "freefall",
+            "--mode",
+            "sandbox",
+            "--prompt",
+            "点击确认按钮",
+            "--timeout",
+            "15",
+        ]);
+        let llm = LlmConfig {
+            base_url: format!("http://{addr}/planner"),
+            model: "mock-planner".into(),
+            api_key: concat!("mock-", "planner").into(),
+            max_steps: 2,
+            step_delay_ms: 10,
+            grounder: Some(crate::llm::GrounderConfig {
+                enabled: true,
+                provider: crate::llm::LlmProviderKind::OpenAiCompatible,
+                preset: "custom".into(),
+                base_url: format!("http://{addr}/grounder"),
+                model: "mock-grounder".into(),
+                api_key: String::new(),
+                api_key_env: String::new(),
+            }),
+            ..LlmConfig::default()
+        };
+        opts.with_llm_config(llm, crate::llm::SttConfig::default());
+
+        let backend = Backend::open(&opts).await?;
+        run(&opts, backend, Trace::default()).await?;
+
+        assert_eq!(planner_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(grounder_calls.load(Ordering::SeqCst), 1);
         server.abort();
         Ok(())
     }

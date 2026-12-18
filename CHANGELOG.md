@@ -1,5 +1,23 @@
 # 变更日志 (Changelog)
 
+## v0.9.0 (2026-12-18) — 四级分拆提准、免费双向语音闭环与全中文体验大升级
+
+### 分拆提准引擎（中小模型桌面操控大幅提速提准）
+- **Level 1 · 零模型瞬间命令路由 (`src/llm/instant.rs`)**：对“打开记事本/计算器/设置/终端/桌面/下载/网址”“向下/向上滚屏”“复制/粘贴/全选/撤销/保存/切窗口/显示桌面/截图/回车”“直接打字”“清空画布”等高频单一意图 1ms 本地直达（0 Token、100% 精准），并自动识别复合多步骤指令交回大模型，严格经过 `AgentMode` 与安全门控。
+- **Level 2 · Win32 UIA `#N` 控件编号直点 (`src/llm/prompt.rs`, `src/llm/agent.rs`)**：新增 `click_element` 与 `type_element` 动作，直接按本轮未缩放 UIA 物理像素中心点精准点击与输入，彻底解决小模型猜坐标偏移问题。
+- **Level 3 · Planner + Grounder 双模型定位分拆 (`src/llm/config.rs`, `src/llm/client.rs`, `src/llm/agent.rs`)**：新增 `GrounderConfig` 与 `point` 定位动作；强推理主模型描述目标元素后，优先 0ms 本地 UIA 名称匹配，未命中再自动委托轻量视觉定位器（如本地 Ollama `qwen2.5vl:7b`）调用 `LlmClient::locate_target` 精准定位。
+- **清晰阶段进度反馈**：悬浮条实时展示 `截屏与 UIA 感知` → `模型推理` → `定位器查找` → `动作执行` 分步状态。
+
+### 免费双向语音闭环 (`src/llm/stt.rs`, `src/readback.rs`)
+- **免费语音输入（STT → LLM）**：新增 `SttBackendKind::WindowsNative`（默认开箱免 Key，隐藏 PowerShell 调用微软系统内置 `SpeechRecognitionEngine` 离线识别）以及 5 组一键 `STT_PRESETS`（Windows 原生免费离线、本地 `whisper.cpp`、硅基流动 `SenseVoiceSmall` 免费额度、Groq `whisper-large-v3-turbo` 免费额度、OpenAI `whisper-1`）。
+- **免费中文语音播报（TTS）**：升级 `src/readback.rs` 自动优选已安装的免费微软中文语音包（`zh-CN` / `Yaoyao` / `Huihui` / `Kangkang`），支持设置页一键 **「试听播报」**。
+
+### 全中文极简交互与诊断 (`src/bar.rs`, `src/options.rs`, `src/protocol.rs`)
+- 全面中文化悬浮控制条按钮与设置标签页（`模型与大脑` / `通用` / `账号` / `语音与播报` / `唤醒词` / `快捷动作` / `规划器` / `诊断`）。
+- 新增 **首次启动 3 步新手引导条**（配置就绪后自动隐藏）。
+- 设置页新增瞬间命令开关、双模型定位器 Grounder 折叠面板、免费 STT 预设芯片与 TTS 试听按钮。
+- 新增 `--no-instant`、`--grounder-*`、`--stt-backend`、`--stt-preset` CLI 参数并在 `--probe` 中完整展示状态。
+
 ## v0.8.2 (2026-12-18) — 剪贴板粘贴修复、UI/协议联动打磨与全仓安全治理验收
 
 ### 修复与体验升级

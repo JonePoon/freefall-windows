@@ -1,4 +1,5 @@
-//! Windows microphone voice recorder (16 kHz mono WAV) and OpenAI-compatible STT transcription.
+//! Windows microphone voice recorder (16 kHz mono WAV), offline Windows SAPI STT,
+//! and OpenAI-compatible `/audio/transcriptions` STT transcription.
 use std::io::Cursor;
 use std::time::Duration;
 
@@ -10,12 +11,61 @@ use reqwest::{
 };
 use serde_json::Value;
 
-use crate::llm::config::{LlmConfig, SttConfig, is_loopback_url, redact_secret};
+use crate::llm::config::{LlmConfig, SttBackendKind, SttConfig, redact_secret};
 
 const TARGET_SAMPLE_RATE: u32 = 16_000;
 const STT_TIMEOUT: Duration = Duration::from_secs(60);
 #[cfg(windows)]
 const MAX_RECORD_SECONDS: usize = 120;
+
+#[cfg(any(windows, test))]
+const NO_RECOGNIZER_MARKER: &str = "__LANDDIVE_NO_RECOGNIZER__";
+
+#[cfg(any(windows, test))]
+const NO_RECOGNIZER_HELP: &str = "当前 Windows 未安装离线语音识别包；可在「设置 → 语音与播报」一键切换免费的「硅基流动 SenseVoice」「Groq Whisper」或本地「whisper.cpp」。";
+
+#[cfg(any(windows, test))]
+const WINDOWS_STT_SCRIPT: &str = concat!(
+    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ",
+    "$OutputEncoding = [System.Text.Encoding]::UTF8; ",
+    "Add-Type -AssemblyName System.Speech; ",
+    "$installed = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers(); ",
+    "if (-not $installed -or $installed.Count -eq 0) { ",
+    "Write-Output '__LANDDIVE_NO_RECOGNIZER__'; exit 42 ",
+    "}; ",
+    "$want = ''; ",
+    "if ($env:LANDDIVE_STT_LANG) { $want = $env:LANDDIVE_STT_LANG.Trim().ToLowerInvariant() }; ",
+    "$chosen = $null; ",
+    "if ($want) { ",
+    "$exact = switch ($want) { ",
+    "'zh' { 'zh-cn' } ",
+    "'zh-cn' { 'zh-cn' } ",
+    "'zh-hans' { 'zh-cn' } ",
+    "'en' { 'en-us' } ",
+    "'en-us' { 'en-us' } ",
+    "default { $want } ",
+    "}; ",
+    "$prefix = ($exact -split '-')[0]; ",
+    "$chosen = $installed | Where-Object { $_.Culture.Name.ToLowerInvariant() -eq $exact } | Select-Object -First 1; ",
+    "if (-not $chosen -and $prefix) { ",
+    "$chosen = $installed | Where-Object { $_.Culture.Name.ToLowerInvariant().StartsWith($prefix) } | Select-Object -First 1 ",
+    "} ",
+    "}; ",
+    "if (-not $chosen) { $chosen = $installed | Select-Object -First 1 }; ",
+    "$engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine($chosen); ",
+    "try { ",
+    "$engine.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); ",
+    "$engine.SetInputToWaveFile($env:LANDDIVE_STT_WAV); ",
+    "$parts = New-Object 'System.Collections.Generic.List[string]'; ",
+    "for ($i = 0; $i -lt 256; $i++) { ",
+    "try { $res = $engine.Recognize() } catch [System.InvalidOperationException] { break }; ",
+    "if ($null -eq $res) { break }; ",
+    "if ($res.Text) { $parts.Add($res.Text.Trim()) } ",
+    "}; ",
+    "$text = ($parts -join ' ').Trim(); ",
+    "if ($text) { Write-Output $text } ",
+    "} finally { $engine.Dispose() }"
+);
 
 #[cfg(windows)]
 type RecordedAudio = (u32, Vec<i16>);
@@ -301,13 +351,99 @@ pub(crate) fn stt_endpoint(base_url: &str) -> String {
     }
 }
 
-/// Upload a WAV buffer to an OpenAI-compatible `/audio/transcriptions` endpoint and return text.
+/// Transcribe a WAV buffer using the configured STT backend (Windows offline SAPI or Whisper API).
 pub async fn transcribe_wav(cfg: &SttConfig, llm: &LlmConfig, wav: Vec<u8>) -> Result<String> {
     ensure!(!wav.is_empty(), "Empty WAV audio buffer");
     cfg.validate()?;
 
+    match cfg.backend {
+        SttBackendKind::WindowsNative => transcribe_wav_windows_native(cfg, wav).await,
+        SttBackendKind::OpenAiCompatible => transcribe_wav_openai_compatible(cfg, llm, wav).await,
+    }
+}
+
+#[cfg(windows)]
+async fn transcribe_wav_windows_native(cfg: &SttConfig, wav: Vec<u8>) -> Result<String> {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    let mut temp = tempfile::Builder::new()
+        .prefix("landdive-stt-")
+        .suffix(".wav")
+        .tempfile()
+        .context("Failed to create temporary WAV file for Windows offline STT")?;
+    temp.write_all(&wav)
+        .context("Failed to write temporary WAV file for Windows offline STT")?;
+    temp.flush()
+        .context("Failed to flush temporary WAV file for Windows offline STT")?;
+    // Close the Rust file handle before System.Speech opens it while preserving RAII cleanup.
+    let temp_path = temp.into_temp_path();
+
+    let shell = crate::options::executable("powershell")
+        .or_else(|| crate::options::executable("pwsh"))
+        .ok_or_else(|| anyhow!("Windows 原生离线语音识别需要 PowerShell"))?;
+
+    let mut cmd = crate::process::command(&shell);
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        WINDOWS_STT_SCRIPT,
+    ])
+    .env("LANDDIVE_STT_WAV", temp_path.as_os_str())
+    .env("LANDDIVE_STT_LANG", cfg.language.trim())
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .creation_flags(CREATE_NO_WINDOW);
+
+    let output = tokio::time::timeout(STT_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| anyhow!("Windows 原生离线语音识别超时"))?
+        .context("Failed to launch PowerShell for Windows offline STT")?;
+
+    drop(temp_path);
+
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+
+    if output.status.code() == Some(42)
+        || stdout.contains(NO_RECOGNIZER_MARKER)
+        || stderr.contains("No recognizer is installed")
+        || stderr.contains("InstalledRecognizers")
+    {
+        bail!("{NO_RECOGNIZER_HELP}");
+    }
+
+    if !output.status.success() {
+        let collapsed = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+        let snippet: String = collapsed.chars().take(300).collect();
+        if snippet.is_empty() {
+            bail!("Windows 原生离线语音识别失败 ({})", output.status);
+        }
+        bail!("Windows 原生离线语音识别失败: {snippet}");
+    }
+
+    Ok(stdout)
+}
+
+#[cfg(not(windows))]
+async fn transcribe_wav_windows_native(_cfg: &SttConfig, _wav: Vec<u8>) -> Result<String> {
+    bail!("Windows 原生离线语音识别仅支持 Windows 系统")
+}
+
+/// Upload a WAV buffer to an OpenAI-compatible `/audio/transcriptions` endpoint and return text.
+async fn transcribe_wav_openai_compatible(
+    cfg: &SttConfig,
+    llm: &LlmConfig,
+    wav: Vec<u8>,
+) -> Result<String> {
     let api_key = cfg.resolve_api_key(llm);
-    if !is_loopback_url(&cfg.base_url) && api_key.is_none() {
+    if cfg.requires_api_key() && api_key.is_none() {
         bail!(
             "缺少语音转文字 (STT) API Key：请在设置中配置 STT API Key 或环境变量 {}",
             cfg.api_key_env.trim()
@@ -432,6 +568,8 @@ mod tests {
         let llm = LlmConfig::default();
         let mut cfg = SttConfig {
             enabled: true,
+            backend: SttBackendKind::OpenAiCompatible,
+            preset: "openai".into(),
             base_url: format!("http://{addr}/v1"),
             model: "whisper-1".into(),
             api_key: fake_key.into(),
@@ -442,6 +580,20 @@ mod tests {
         let text = transcribe_wav(&cfg, &llm, wav.clone()).await.unwrap();
         assert_eq!(text, "打开记事本");
 
+        // Local whisper.cpp loopback works without any STT or LLM API key.
+        let mut local_cfg = SttConfig::default();
+        local_cfg.apply_preset("whisper-local");
+        local_cfg.base_url = format!("http://{addr}/v1");
+        let keyless_llm = LlmConfig {
+            api_key: String::new(),
+            api_key_env: "LANDDIVE_NONEXISTENT_KEY_FOR_TEST".into(),
+            ..LlmConfig::default()
+        };
+        let local_text = transcribe_wav(&local_cfg, &keyless_llm, wav.clone())
+            .await
+            .unwrap();
+        assert_eq!(local_text, "打开记事本");
+
         cfg.base_url = format!("http://{addr}/err");
         let err = transcribe_wav(&cfg, &llm, wav).await.unwrap_err().to_string();
         assert!(err.contains("401"), "{err}");
@@ -449,5 +601,37 @@ mod tests {
         assert!(err.contains("[REDACTED]"), "{err}");
 
         server.abort();
+    }
+
+    #[test]
+    fn windows_stt_script_configures_utf8_and_dictation_grammar() {
+        assert!(WINDOWS_STT_SCRIPT.starts_with(
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;"
+        ));
+        assert!(WINDOWS_STT_SCRIPT.contains("SpeechRecognitionEngine"));
+        assert!(WINDOWS_STT_SCRIPT.contains("DictationGrammar"));
+        assert!(WINDOWS_STT_SCRIPT.contains("SetInputToWaveFile"));
+        assert!(WINDOWS_STT_SCRIPT.contains("InvalidOperationException"));
+        assert!(WINDOWS_STT_SCRIPT.contains(NO_RECOGNIZER_MARKER));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_native_stt_handles_silent_wav_cleanly() {
+        let silent = vec![0i16; 8_000];
+        let wav = encode_pcm16_wav(&silent, TARGET_SAMPLE_RATE).unwrap();
+        let mut cfg = SttConfig::default();
+        cfg.apply_preset("windows-native");
+        let llm = LlmConfig::default();
+        match transcribe_wav(&cfg, &llm, wav).await {
+            Ok(text) => assert!(text.is_empty(), "expected empty text for silence, got: {text}"),
+            Err(err) => {
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("未安装离线语音识别包") || msg.contains("PowerShell"),
+                    "unexpected Windows native STT error: {msg}"
+                );
+            }
+        }
     }
 }

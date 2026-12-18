@@ -760,7 +760,10 @@ mod tests {
 
     #[test]
     fn llm_and_stt_settings_round_trip_and_validate() -> Result<()> {
-        use crate::llm::{AgentMode, LlmConfig, LlmProviderKind, SttConfig};
+        use crate::llm::{
+            AgentMode, LlmConfig, LlmProviderKind, SttConfig,
+            config::{GrounderConfig, SttBackendKind},
+        };
 
         let dir = tempfile::tempdir()?;
         let mut llm = LlmConfig::default();
@@ -768,11 +771,20 @@ mod tests {
         llm.api_key = "sk-test-config-key".into();
         llm.agent_mode = AgentMode::Guide;
         llm.uia_enabled = false;
+        llm.instant_commands = false;
         llm.max_steps = 30;
         llm.confirm_dangerous = false;
+        let mut grounder = GrounderConfig::default();
+        grounder.apply_preset("qwen");
+        grounder.enabled = true;
+        grounder.model = "qwen2.5-vl-7b-instruct".into();
+        grounder.api_key = "sk-grounder-test-key".into();
+        llm.grounder = Some(grounder);
 
         let stt = SttConfig {
             enabled: true,
+            backend: SttBackendKind::OpenAiCompatible,
+            preset: "openai".into(),
             base_url: "https://api.openai.com/v1".into(),
             model: "whisper-1".into(),
             api_key: String::new(),
@@ -792,7 +804,11 @@ mod tests {
         assert!(raw_toml.contains("[llm]"));
         assert!(raw_toml.contains("preset = \"deepseek\""));
         assert!(raw_toml.contains("agent_mode = \"guide\""));
+        assert!(raw_toml.contains("instant_commands = false"));
+        assert!(raw_toml.contains("[llm.grounder]"));
+        assert!(raw_toml.contains("model = \"qwen2.5-vl-7b-instruct\""));
         assert!(raw_toml.contains("[stt]"));
+        assert!(raw_toml.contains("backend = \"openai-compatible\""));
         assert!(raw_toml.contains("model = \"whisper-1\""));
         let reloaded_toml = ConfigFile::load_from_path(&toml_path)?;
         assert_eq!(reloaded_toml, cfg);
@@ -801,6 +817,20 @@ mod tests {
         cfg.save_to_path(&json_path)?;
         let reloaded_json = ConfigFile::load_from_path(&json_path)?;
         assert_eq!(reloaded_json, cfg);
+
+        // Windows native offline STT preset round-trips with empty base_url cleanly.
+        let mut native_stt = SttConfig::default();
+        native_stt.apply_preset("windows-native");
+        native_stt.enabled = true;
+        let native_cfg = ConfigFile {
+            stt: Some(native_stt),
+            ..ConfigFile::default()
+        };
+        let native_path = dir.path().join("native-stt.toml");
+        native_cfg.save_to_path(&native_path)?;
+        let native_raw = std::fs::read_to_string(&native_path)?;
+        assert!(native_raw.contains("backend = \"windows-native\""));
+        assert_eq!(ConfigFile::load_from_path(&native_path)?, native_cfg);
 
         let bad_llm = ConfigFile {
             llm: Some(LlmConfig {
@@ -811,6 +841,19 @@ mod tests {
             ..ConfigFile::default()
         };
         assert!(bad_llm.validate().is_err());
+
+        let bad_grounder = ConfigFile {
+            llm: Some(LlmConfig {
+                grounder: Some(GrounderConfig {
+                    enabled: true,
+                    base_url: "ftp://bad-grounder.example".into(),
+                    ..GrounderConfig::default()
+                }),
+                ..LlmConfig::default()
+            }),
+            ..ConfigFile::default()
+        };
+        assert!(bad_grounder.validate().is_err());
 
         let bad_stt = ConfigFile {
             stt: Some(SttConfig {
